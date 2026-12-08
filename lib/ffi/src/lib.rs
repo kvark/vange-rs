@@ -282,7 +282,12 @@ pub extern "C" fn rv_init(desc: InitDescriptor) -> Option<ptr::NonNull<Context>>
             height: desc.height,
             depth_or_array_layers: 1,
         },
-        color_format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        // The GL default framebuffer the host hands us is never sRGB on
+        // WebGL, and this adapter bypasses the surface path that would
+        // enable FRAMEBUFFER_SRGB on desktop GL. Declaring it Unorm keeps
+        // the palette Unorm too, so palette entries reach the screen
+        // unchanged, matching the 2D renderer.
+        color_format: wgpu::TextureFormat::Rgba8Unorm,
     };
     let (color_view, depth_view) = crate_main_views(&gfx);
 
