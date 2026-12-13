@@ -324,6 +324,102 @@ impl Agent {
     }
 }
 
+/// Render-side smoothing state (see [`render::motion`]).
+struct MotionState {
+    /// Interpolate the drawn local pose between physics quanta (MP).
+    interpolate: bool,
+    /// Chase-camera spring frequency, rad/s. 0 turns the damper off.
+    camera_omega: f32,
+    /// Animate wheels (spin, steer, suspension).
+    wheels: bool,
+    local: vangers::render::motion::PoseTrack,
+    /// Local car pose just before the last quantum of this frame.
+    before_last_quantum: Option<space::Transform>,
+    /// Local quanta run this frame.
+    quanta_seen: bool,
+    damper: vangers::render::motion::CameraDamper,
+    local_wheels: vangers::render::motion::WheelAnim,
+    remote_wheels: HashMap<PlayerId, vangers::render::motion::WheelAnim>,
+    stats: MotionStats,
+}
+
+impl Default for MotionState {
+    fn default() -> Self {
+        Self {
+            interpolate: true,
+            camera_omega: 14.0,
+            quanta_seen: false,
+            wheels: true,
+            local: Default::default(),
+            before_last_quantum: None,
+            damper: Default::default(),
+            local_wheels: Default::default(),
+            remote_wheels: HashMap::new(),
+            stats: MotionStats::default(),
+        }
+    }
+}
+
+/// Judder meter: per-frame camera movement, and how much that movement
+/// changes from frame to frame (second difference). A camera that holds
+/// still and then jumps has a large second difference.
+#[derive(Default)]
+struct MotionStats {
+    on: bool,
+    prev_loc: Option<Vec3>,
+    prev_delta: Option<Vec3>,
+    deltas: Vec<f32>,
+    seconds: Vec<f32>,
+    timer: f32,
+}
+
+impl MotionStats {
+    fn sample(&mut self, loc: Vec3, delta: f32) {
+        if !self.on {
+            return;
+        }
+        if let Some(prev) = self.prev_loc {
+            let d = loc - prev;
+            if std::env::var_os("VANGE_MOTION_TRACE").is_some() {
+                log::info!(
+                    "motion-trace dt={:.4} dx={:.3} dy={:.3} dz={:.3}",
+                    delta,
+                    d.x,
+                    d.y,
+                    d.z
+                );
+            }
+            self.deltas.push(d.length());
+            if let Some(pd) = self.prev_delta {
+                self.seconds.push((d - pd).length());
+            }
+            self.prev_delta = Some(d);
+        }
+        self.prev_loc = Some(loc);
+        self.timer += delta;
+        if self.timer >= 2.0 && self.deltas.len() > 2 {
+            let var = |v: &[f32]| {
+                let m = v.iter().sum::<f32>() / v.len() as f32;
+                v.iter().map(|x| (x - m).powi(2)).sum::<f32>() / v.len() as f32
+            };
+            let still = self.deltas.iter().filter(|&&d| d < 1e-3).count();
+            log::info!(
+                "motion-stats frames={} cam_delta_var={:.4} cam_delta2_rms={:.4} still_frames={} mean_delta={:.3}",
+                self.deltas.len(),
+                var(&self.deltas),
+                (self.seconds.iter().map(|x| x * x).sum::<f32>()
+                    / self.seconds.len().max(1) as f32)
+                    .sqrt(),
+                still,
+                self.deltas.iter().sum::<f32>() / self.deltas.len() as f32,
+            );
+            self.deltas.clear();
+            self.seconds.clear();
+            self.timer = 0.0;
+        }
+    }
+}
+
 /// A remote player received via network, rendered locally with interpolation.
 struct RemoteAgent {
     name: String,
@@ -686,6 +782,9 @@ pub struct Game {
     tweaks_pos_hold: f32,
     /// Debug: local Tweaks Position changed and not yet uploaded via SetPose.
     tweaks_pose_dirty: bool,
+    /// Render-side motion smoothing (pose interpolation, camera damping,
+    /// wheel animation). Never read by the simulation or the network.
+    motion: MotionState,
     ui: config::settings::Ui,
     /// Whether the tweaks panel is showing. Hidden by default; F8 toggles it.
     ui_expanded: bool,
@@ -1196,6 +1295,18 @@ impl Game {
             sync: Default::default(),
             tweaks_pos_hold: 0.0,
             tweaks_pose_dirty: false,
+            motion: MotionState {
+                stats: MotionStats {
+                    on: std::env::var_os("VANGE_MOTION_STATS").is_some(),
+                    ..MotionStats::default()
+                },
+                interpolate: std::env::var_os("VANGE_NO_INTERP").is_none(),
+                camera_omega: std::env::var("VANGE_CAM_OMEGA")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(14.0),
+                ..MotionState::default()
+            },
             ui: settings.ui,
             ui_expanded: false,
             cam,
@@ -1598,6 +1709,10 @@ impl Game {
             } else {
                 SimulationStep::Intermediate
             };
+            if last {
+                let Physics::Cpu { ref transform, .. } = player.physics;
+                self.motion.before_last_quantum = Some(*transform);
+            }
             player.cpu_step(max_quant, &self.level, &self.db.common, step);
             // Fold onto the home tile where the server does: after the
             // step and again after the contacts.
@@ -1826,7 +1941,9 @@ impl Game {
             .unwrap();
         // The drawn pose: physics plus the decaying reconcile offset.
         let target = match player.physics {
-            Physics::Cpu { ref transform, .. } => self.sync.drawn(transform),
+            Physics::Cpu { ref transform, .. } => {
+                self.local_render_pose(self.sync.drawn(transform))
+            }
         };
         match self.cam_style {
             CameraStyle::Simple(ref dir) => {
@@ -1861,6 +1978,165 @@ impl Game {
             }
         }
         self.rebase_torus();
+    }
+
+    /// Render-side only: work out the pose each mechos is drawn at this
+    /// frame. In multiplayer the local car steps in whole quanta, so its
+    /// drawn pose is blended between the poses before and after the last
+    /// quantum by how far the next quantum has elapsed. Single player
+    /// steps the leftover time every frame and is drawn as is. Remote
+    /// cars already blend between snapshots every frame; they are drawn
+    /// as `render_transform` leaves them.
+    fn update_render_motion(&mut self, delta: f32, player_quanta: Option<u32>) {
+        let span = self.level.period();
+        let period = (span.x, span.y);
+        let quanta = player_quanta.unwrap_or(0);
+        let before = self.motion.before_last_quantum.take();
+        let Some(player) = self.agents.iter().find(|a| a.spirit == Spirit::Player) else {
+            return;
+        };
+        let Physics::Cpu {
+            ref transform,
+            ref dynamo,
+        } = player.physics;
+        let m = &mut self.motion;
+        if self.net.is_some() && m.interpolate {
+            // Blend the physics poses, then add the reconcile offset, so
+            // a correction still fades in as it does without blending.
+            if quanta > 0 {
+                if let Some(before) = before {
+                    m.local.record(before, false, period);
+                }
+                m.local.record(*transform, true, period);
+            } else {
+                // No quantum, but a reconcile may have moved the car.
+                m.local.record(*transform, false, period);
+            }
+            let alpha = if quanta > 0 || m.quanta_seen {
+                self.sync.quant_clock.carry() / self.max_quant.max(1e-6)
+            } else {
+                1.0
+            };
+            m.quanta_seen |= quanta > 0;
+            let blended = if m.local.drawn.is_some() {
+                m.local.blend(alpha, period)
+            } else {
+                *transform
+            };
+            m.local.drawn = Some(self.sync.drawn(&blended));
+        } else {
+            m.local.drawn = Some(self.sync.drawn(transform));
+        }
+        let local_drawn = m.local.drawn.unwrap_or(*transform);
+        if std::env::var_os("VANGE_MOTION_TRACE").is_some() {
+            log::info!(
+                "motion-pose dt={:.4} quanta={} phys={:.3},{:.3},{:.3} drawn={:.3},{:.3},{:.3} cam={:.3},{:.3},{:.3}",
+                delta,
+                quanta,
+                transform.disp.x,
+                transform.disp.y,
+                transform.disp.z,
+                local_drawn.disp.x,
+                local_drawn.disp.y,
+                local_drawn.disp.z,
+                self.cam.loc.x,
+                self.cam.loc.y,
+                self.cam.loc.z,
+            );
+        }
+        let rudder = dynamo.rudder;
+        let wheels = Self::wheel_mounts(player);
+        let ground = Self::wheel_ground(&self.level, &local_drawn, &wheels);
+        if m.wheels {
+            m.local_wheels
+                .update(delta, &local_drawn, period, rudder, &wheels, &ground);
+        }
+        let remotes: Vec<_> = self
+            .remote_agents
+            .iter()
+            .map(|(id, r)| {
+                (
+                    *id,
+                    r.net.render_transform,
+                    r.net.rudder,
+                    Self::remote_wheel_mounts(r),
+                )
+            })
+            .collect();
+        for (id, pose, rudder, wheels) in remotes {
+            let ground = Self::wheel_ground(&self.level, &pose, &wheels);
+            let anim = self.motion.remote_wheels.entry(id).or_default();
+            anim.update(delta, &pose, period, rudder, &wheels, &ground);
+        }
+    }
+
+    fn wheel_mounts(agent: &Agent) -> Vec<([f32; 3], f32)> {
+        agent
+            .car
+            .model
+            .wheels
+            .iter()
+            .map(|w| (w.pos, w.radius as f32))
+            .collect()
+    }
+
+    fn remote_wheel_mounts(remote: &RemoteAgent) -> Vec<([f32; 3], f32)> {
+        remote
+            .car
+            .model
+            .wheels
+            .iter()
+            .map(|w| (w.pos, w.radius as f32))
+            .collect()
+    }
+
+    /// Ground height under each wheel mount, `None` when the wheel hangs
+    /// well above it (airborne) so it droops instead.
+    fn wheel_ground(
+        level: &level::Level,
+        pose: &space::Transform,
+        wheels: &[([f32; 3], f32)],
+    ) -> Vec<Option<f32>> {
+        wheels
+            .iter()
+            .map(|(pos, radius)| {
+                let p = pose.transform_point(Vec3::from(*pos));
+                let g = level::terraform::surface_height(
+                    level,
+                    (p.x.round() as i32, p.y.round() as i32),
+                );
+                (g > p.z - radius - vangers::render::motion::MAX_DROOP - 4.0).then_some(g)
+            })
+            .collect()
+    }
+
+    /// Critically damped chase follow on top of the pose the chase
+    /// computed. Skipped under a slab (and while blending out of one), so
+    /// the under-slab camera is exactly as before.
+    fn damp_camera(&mut self, delta: f32) {
+        let omega = self.motion.camera_omega;
+        if !matches!(self.cam_style, CameraStyle::Follow { .. })
+            || self.cam.under_slab > 0.0
+            || self.approach_cam.is_some()
+        {
+            self.motion.damper = Default::default();
+            return;
+        }
+        let (loc, rot) = self
+            .motion
+            .damper
+            .apply(self.cam.loc, self.cam.rot, delta, omega);
+        self.cam.loc = loc;
+        self.cam.rot = rot;
+    }
+
+    /// The local car as drawn this frame.
+    fn local_render_pose(&self, drawn: space::Transform) -> space::Transform {
+        if self.net.is_some() && self.motion.interpolate {
+            self.motion.local.drawn.unwrap_or(drawn)
+        } else {
+            drawn
+        }
     }
 
     /// Fold camera and every agent onto the home tile so coordinates
@@ -2290,7 +2566,7 @@ impl Game {
                 large: false,
             });
         }
-        for remote in self.remote_agents.values().filter(|r| !r.net.in_escave) {
+        for (_, remote) in self.remote_agents.iter().filter(|(_, r)| !r.net.in_escave) {
             marks.push(minimap::Mark {
                 pos: remote.net.render_transform.disp.truncate(),
                 color: body_mark(remote.color),
@@ -3917,10 +4193,13 @@ impl Application for Game {
             self.step_remote_tracks(delta);
             self.sync.decay(delta);
         }
+        self.update_render_motion(delta, player_quanta);
 
         // Camera follow runs last so it sees the post-physics,
         // post-network-correction transform — no oscillation.
         self.update_follow_camera(delta);
+        self.damp_camera(delta);
+        self.motion.stats.sample(self.cam.loc, delta);
     }
 
     fn resize(&mut self, device: &wgpu::Device, extent: wgpu::Extent3d) {
@@ -4110,6 +4389,13 @@ impl Application for Game {
                         } else {
                             self.cam.draw_controls(ui, None, None);
                         }
+                        ui.separator();
+                        ui.checkbox(&mut self.motion.interpolate, "Interpolate poses (MP)");
+                        ui.add(
+                            egui::Slider::new(&mut self.motion.camera_omega, 0.0..=40.0)
+                                .text("Camera damping (0 = off)"),
+                        );
+                        ui.checkbox(&mut self.motion.wheels, "Animate wheels");
                     });
                 egui::CollapsingHeader::new("Level")
                     .default_open(false)
@@ -4327,10 +4613,11 @@ impl Application for Game {
         for agent in self.agents.iter() {
             let mut drawn = match agent.physics {
                 Physics::Cpu { ref transform, .. } if agent.spirit == Spirit::Player => {
-                    self.sync.drawn(transform)
+                    self.local_render_pose(self.sync.drawn(transform))
                 }
                 Physics::Cpu { ref transform, .. } => *transform,
             };
+            let is_player = agent.spirit == Spirit::Player;
             drawn.disp = self.level.display_pos(drawn.disp, eye);
             if clipper.clip(&drawn.disp) {
                 continue;
@@ -4339,20 +4626,31 @@ impl Application for Game {
                 Spirit::Player => Some(agent.car.physics.scale_bound),
                 Spirit::Other { .. } => None,
             };
-            self.batcher
-                .add_model(&agent.car.model, &drawn, debug_shape_scale, agent.color);
+            let wheels = (is_player && self.motion.wheels).then_some(&self.motion.local_wheels);
+            self.batcher.add_model_posed(
+                &agent.car.model,
+                &drawn,
+                debug_shape_scale,
+                agent.color,
+                wheels,
+            );
         }
 
         // Render remote agents from the network (using interpolated
         // transform); a car in an escave is not drawn.
-        for remote in self.remote_agents.values().filter(|r| !r.net.in_escave) {
+        for (id, remote) in self.remote_agents.iter().filter(|(_, r)| !r.net.in_escave) {
             let mut drawn = remote.net.render_transform;
             drawn.disp = self.level.display_pos(drawn.disp, eye);
             if clipper.clip(&drawn.disp) {
                 continue;
             }
+            let wheels = self
+                .motion
+                .wheels
+                .then(|| self.motion.remote_wheels.get(id))
+                .flatten();
             self.batcher
-                .add_model(&remote.car.model, &drawn, None, remote.color);
+                .add_model_posed(&remote.car.model, &drawn, None, remote.color, wheels);
         }
 
         if let Some((ref frames, scale)) = self.bug {

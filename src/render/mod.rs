@@ -17,6 +17,7 @@ use std::{
 
 pub mod debug;
 pub mod global;
+pub mod motion;
 pub mod object;
 mod shadow;
 pub mod terrain;
@@ -332,6 +333,18 @@ impl Batcher {
         debug_shape_scale: Option<f32>,
         color: object::BodyColor,
     ) {
+        self.add_model_posed(model, base_transform, debug_shape_scale, color, None);
+    }
+
+    /// [`Self::add_model`] with optional wheel animation (render only).
+    pub fn add_model_posed(
+        &mut self,
+        model: &model::VisualModel,
+        base_transform: &Transform,
+        debug_shape_scale: Option<f32>,
+        color: object::BodyColor,
+        wheels: Option<&motion::WheelAnim>,
+    ) {
         // body
         self.add_mesh(
             &model.body,
@@ -347,11 +360,31 @@ impl Batcher {
         }
 
         // wheels
-        for w in model.wheels.iter() {
+        for (i, w) in model.wheels.iter().enumerate() {
             if let Some(ref mesh) = w.mesh {
+                // Original draws a steering wheel turned by the rudder
+                // about Z (`DBM A_c2p = DBM(rudder, Z_AXIS)`); spin and
+                // suspension are ours, about the axle (X) and along Z.
+                let (rot, lift) = match wheels {
+                    Some(anim) => {
+                        let steer = if w.steer != 0 { anim.steer } else { 0.0 };
+                        let spin = anim.spin.get(i).copied().unwrap_or(0.0);
+                        let lift = anim.compress.get(i).copied().unwrap_or(0.0);
+                        (
+                            glam::Quat::from_rotation_z(steer) * glam::Quat::from_rotation_x(spin),
+                            lift,
+                        )
+                    }
+                    None => (glam::Quat::IDENTITY, 0.0),
+                };
+                let offset = glam::Vec3::from(mesh.offset);
+                let pivot = glam::Vec3::from(w.pos);
+                // Turn about the wheel's own centre, then move it along
+                // the body's up axis by the suspension travel.
+                let disp = pivot + rot * (offset - pivot) + glam::Vec3::Z * lift;
                 let transform = base_transform.concat(&Transform {
-                    disp: glam::Vec3::from(mesh.offset),
-                    rot: glam::Quat::IDENTITY,
+                    disp,
+                    rot,
                     scale: 1.0,
                 });
                 self.add_mesh(mesh, object::Instance::new(&transform, 0.0, color as u8));
