@@ -167,9 +167,15 @@ fn color_fs(in: Varyings, @builtin(front_facing) is_front: bool) -> @location(0)
         bright = vec3<f32>(60.0 / 255.0);
     }
     let target_srgb = u_Globals.light_color.w > 0.5;
-    if (!target_srgb) {
-        dark = srgb_to_linear(dark);
-        bright = srgb_to_linear(bright);
+    // The palette texture follows the target format, so on an sRGB target
+    // the samples arrive linear. The original walked the ramp by palette
+    // index, i.e. in encoded values; mixing the decoded ends in linear
+    // light lifts the mid-tones toward the bright end (the washed-out
+    // bright green). Decode back to encoded here, shade there, and encode
+    // the result for the target at the end.
+    if (target_srgb) {
+        dark = linear_to_srgb(dark);
+        bright = linear_to_srgb(bright);
     }
     // Ambient floor. A floor on every face flattened the body panels, so
     // the body keeps only a small floor, and the larger floor that keeps
@@ -177,7 +183,13 @@ fn color_fs(in: Varyings, @builtin(front_facing) is_front: bool) -> @location(0)
     // at black) applies to those parts only.
     let is_body = in.color_id != 5u && in.color_id != c_WheelColorId;
     let ambient = select(0.22, 0.06, is_body);
-    let lit = sun * shadow_visibility;
+    // The body's top faces sit well off the sun, so a plain n·L keeps
+    // them in the middle of the ramp: flat and darker than the 1998
+    // highlights. Scale the body's sun term so lit panels climb toward
+    // the bright end of the original ramp, while faces turned away stay
+    // low because the scale multiplies rather than lifts.
+    let lit_raw = sun * shadow_visibility;
+    let lit = select(lit_raw, min(lit_raw * 1.8, 1.0), is_body);
     let diffuse = ambient + (1.0 - ambient) * lit;
     var color = mix(dark, bright, clamp(diffuse, 0.0, 1.0)) * max(u_Globals.light_color.xyz, vec3<f32>(0.0));
     // Local lights are shadowed like the sun was in the original
@@ -202,13 +214,10 @@ fn color_fs(in: Varyings, @builtin(front_facing) is_front: bool) -> @location(0)
     if (surface.low_type == c_WaterTerrain && submersion > 0.0) {
         let mix_amount = 0.06 * (1.0 - exp(-submersion * c_UnderwaterDepthFactor));
         var water = c_UnderwaterColor;
-        if (!target_srgb) {
-            water = srgb_to_linear(water);
-        }
         color = mix(color, water, mix_amount);
     }
-    if (!target_srgb) {
-        color = linear_to_srgb(color);
+    if (target_srgb) {
+        color = srgb_to_linear(color);
     }
     return vec4<f32>(color, 1.0);
 }
