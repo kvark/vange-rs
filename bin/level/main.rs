@@ -460,7 +460,11 @@ fn main() {
     }
 
     let (harness, settings) =
-        boilerplate::Harness::init(boilerplate::HarnessOptions { title: "level" });
+        boilerplate::Harness::init(boilerplate::HarnessOptions {
+            title: "level",
+            record_frames: None,
+            fixed_dt: None,
+        });
 
     let app = app::LevelView::new(cli.path.as_deref(), &settings, &harness.graphics_ctx);
 

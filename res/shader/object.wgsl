@@ -171,12 +171,18 @@ fn color_fs(in: Varyings, @builtin(front_facing) is_front: bool) -> @location(0)
         dark = srgb_to_linear(dark);
         bright = srgb_to_linear(bright);
     }
-    // A small ambient floor: the original ramp starts at black for weapons
-    // and wheels, which turned shadowed faces into black cubes.
-    let ambient = 0.35;
-    let diffuse = ambient + (1.0 - ambient) * sun * shadow_visibility;
+    // Ambient floor. A floor on every face flattened the body panels, so
+    // the body keeps only a small floor, and the larger floor that keeps
+    // shadowed weapon and wheel faces from going black (their ramps start
+    // at black) applies to those parts only.
+    let is_body = in.color_id != 5u && in.color_id != c_WheelColorId;
+    let ambient = select(0.22, 0.06, is_body);
+    let lit = sun * shadow_visibility;
+    let diffuse = ambient + (1.0 - ambient) * lit;
     var color = mix(dark, bright, clamp(diffuse, 0.0, 1.0)) * max(u_Globals.light_color.xyz, vec3<f32>(0.0));
-    color += (bright - dark) * local * u_Globals.local_light_color.xyz;
+    // Local lights are shadowed like the sun was in the original
+    // (`fetch_shadow` scaled `max(sun, local)`).
+    color += (bright - dark) * local * shadow_visibility * u_Globals.local_light_color.xyz;
 
     let view = normalize(u_Globals.camera_pos.xyz - in.position);
     if (in.power > 0.5) {
