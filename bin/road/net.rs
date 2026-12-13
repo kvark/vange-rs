@@ -1,7 +1,4 @@
-use vangers_net::{
-    AgentState, ClientMessage, CycleState, MovingLandState, NetControl, NetTransform, PlayerId,
-    ServerMessage, decode, encode,
-};
+use vangers_net::{AgentState, ClientMessage, CycleState, MovingLandState, NetControl, NetTransform, PlayerId, ServerMessage, decode, encode};
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
