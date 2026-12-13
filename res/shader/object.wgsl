@@ -66,6 +66,8 @@ struct Varyings {
     // there is no other way to interpolate one. Naga and Chrome accept
     // the omission, WebKit rejects the module outright.
     @location(3) @interpolate(flat) color_id: u32,
+    // Original per-normal specular power (`n_power`), 0 = diffuse.
+    @location(4) power: f32,
 };
 
 @vertex
@@ -92,6 +94,7 @@ fn color_vs(
         world,
         world_normal,
         color_id,
+        normal.w * 127.0,
     );
 }
 
@@ -118,32 +121,88 @@ const c_UnderwaterColor = vec3<f32>(0.0, 0.0, 200.0 / 255.0);
 // 1 / e-fold depth in world units. ~30 → ~95% blue at 90 units submerged.
 const c_UnderwaterDepthFactor: f32 = 1.0 / 30.0;
 
+// IEC 61966-2-1, as in the terrain shaders (#447).
+fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
+    return select(
+        pow((c + 0.055) / 1.055, vec3<f32>(2.4)),
+        c / 12.92,
+        c <= vec3<f32>(0.04045),
+    );
+}
+fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
+    let x = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+    return select(
+        1.055 * pow(x, vec3<f32>(1.0 / 2.4)) - 0.055,
+        x * 12.92,
+        x <= vec3<f32>(0.0031308),
+    );
+}
+
+fn palette_at(index: f32) -> vec3<f32> {
+    let tc = (index + 0.5) / 256.0;
+    return textureSample(t_Palette, s_PaletteSampler, vec2<f32>(tc, 0.5)).rgb;
+}
+
+// Mechos shading in linear RGB, through the same sun and local-light
+// colours as the terrain (#447). The colour id's palette range is the
+// original's ramp for that material; its dark and bright ends become the
+// shadow and lit tones, and the light interpolates between them in linear
+// RGB. Normals the original marked as metal (`n_power` > 0) add its
+// specular term, (R·V)^power, and a faint rim so silhouettes separate
+// from the ground.
 @fragment
 fn color_fs(in: Varyings, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
-    let lit_factor = fetch_shadow(in.position);
+    let shadow_visibility = fetch_shadow_visibility(in.position);
     let normal = normalize(in.normal) * select(-1.0, 1.0, is_front);
     let light = normalize(u_Globals.light_pos.xyz - in.position * u_Globals.light_pos.w);
     let sun = max(0.0, dot(normal, light));
     let local = closest_local_light(in.position, normal);
-    let n_dot_l = lit_factor * max(sun, local);
-    let tc_raw = mix(in.palette_range.x, in.palette_range.y, n_dot_l);
-    let tc = clamp(tc_raw, in.palette_range.x + 0.5, in.palette_range.y - 0.5) / 256.0;
-    var color = textureSample(t_Palette, s_PaletteSampler, vec2<f32>(tc, 0.5));
-    if (in.color_id == c_WheelColorId) {
-        let wheel_level = n_dot_l * (60.0 / 255.0);
-        color = vec4<f32>(vec3<f32>(wheel_level), color.a);
-    }
 
-    // Per-fragment underwater tint. All texture fetches happen at
-    // uniform top level — only the *blend* is conditional. The cell's
-    // low terrain type comes from the shared surface helper; the per-Y
-    // water level from the flood map.
+    let lo = in.palette_range.x;
+    let hi = in.palette_range.y - 1.0;
+    var dark = palette_at(lo);
+    var bright = palette_at(hi);
+    if (in.color_id == c_WheelColorId) {
+        dark = vec3<f32>(0.0);
+        bright = vec3<f32>(60.0 / 255.0);
+    }
+    let target_srgb = u_Globals.light_color.w > 0.5;
+    if (!target_srgb) {
+        dark = srgb_to_linear(dark);
+        bright = srgb_to_linear(bright);
+    }
+    // A small ambient floor: the original ramp starts at black for weapons
+    // and wheels, which turned shadowed faces into black cubes.
+    let ambient = 0.35;
+    let diffuse = ambient + (1.0 - ambient) * sun * shadow_visibility;
+    var color = mix(dark, bright, clamp(diffuse, 0.0, 1.0)) * max(u_Globals.light_color.xyz, vec3<f32>(0.0));
+    color += (bright - dark) * local * u_Globals.local_light_color.xyz;
+
+    let view = normalize(u_Globals.camera_pos.xyz - in.position);
+    if (in.power > 0.5) {
+        let refl = reflect(-light, normal);
+        let rv = max(0.0, dot(refl, view));
+        let spec = 0.35 * pow(rv, in.power) * sun * shadow_visibility;
+        color += vec3<f32>(spec) * u_Globals.light_color.xyz;
+    }
+    let rim = pow(1.0 - max(0.0, dot(normal, view)), 3.0) * 0.12 * (0.3 + 0.7 * sun);
+    color += (bright - dark) * rim;
+
+    // Underwater tint, kept partial so a submerged mechos keeps its
+    // colours and shading instead of turning into a flat blue silhouette.
     let surface = get_surface(in.position.xy);
     let water_z = flood_z_at(in.position.y);
     let submersion = water_z - in.position.z;
     if (surface.low_type == c_WaterTerrain && submersion > 0.0) {
-        let mix_amount = 1.0 - exp(-submersion * c_UnderwaterDepthFactor);
-        color = vec4<f32>(mix(color.rgb, c_UnderwaterColor, mix_amount), color.a);
+        let mix_amount = 0.06 * (1.0 - exp(-submersion * c_UnderwaterDepthFactor));
+        var water = c_UnderwaterColor;
+        if (!target_srgb) {
+            water = srgb_to_linear(water);
+        }
+        color = mix(color, water, mix_amount);
     }
-    return color;
+    if (!target_srgb) {
+        color = linear_to_srgb(color);
+    }
+    return vec4<f32>(color, 1.0);
 }

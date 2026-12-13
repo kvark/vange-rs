@@ -142,7 +142,8 @@ pub fn load_c3d(
             vertex_data.push(ObjectVertex {
                 pos: [p[0], p[1], p[2], 1],
                 color: tri.material[0],
-                normal: [n[0], n[1], n[2], 0],
+                // W: the original's per-normal specular power (`n_power`).
+                normal: [n[0], n[1], n[2], n[3]],
             });
         }
     }

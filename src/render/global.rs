@@ -40,6 +40,14 @@ impl Constants {
         }
     }
 
+    /// Record whether the colour target is sRGB (`srgb` = true), in the
+    /// otherwise unused `light_color.w`. Shaders that light in linear RGB
+    /// use it to decide whether to encode their output.
+    pub fn with_target_srgb(mut self, srgb: bool) -> Self {
+        self.pad = if srgb { 1.0 } else { 0.0 };
+        self
+    }
+
     pub fn with_local_light(mut self, pos: glam::Vec3, radius: f32, color: [f32; 3]) -> Self {
         self.local_light_pos = [pos.x, pos.y, pos.z, radius];
         self.local_light_color = [color[0], color[1], color[2], 1.0];

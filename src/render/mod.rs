@@ -840,7 +840,8 @@ impl Render {
         {
             profiling::scope!("Main Pass");
             let mut constants =
-                global::Constants::new(cam, &lit, self.shadow.as_ref().map(|shadow| &shadow.cam));
+                global::Constants::new(cam, &lit, self.shadow.as_ref().map(|shadow| &shadow.cam))
+                    .with_target_srgb(self.object.color_format.is_srgb());
             if let Some((pos, radius, color)) = self.local_light {
                 constants = constants.with_local_light(pos, radius, color);
             }

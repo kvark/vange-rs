@@ -61,6 +61,7 @@ pub struct CollisionQuad {
 #[derive(Default)]
 pub struct Geometry<P> {
     pub positions: Vec<[i8; 3]>,
-    pub normals: Vec<[i8; 3]>,
+    // XYZ plus the original specular power `n_power` in W.
+    pub normals: Vec<[i8; 4]>,
     pub polygons: Vec<P>,
 }
