@@ -41,12 +41,11 @@ fn main() {
     use clap::Parser as _;
     let cli = Cli::parse();
 
-    let (harness, settings) =
-        boilerplate::Harness::init(boilerplate::HarnessOptions {
-            title: "road",
-            record_frames: cli.record_frames.clone(),
-            fixed_dt: cli.fixed_dt,
-        });
+    let (harness, settings) = boilerplate::Harness::init(boilerplate::HarnessOptions {
+        title: "road",
+        record_frames: cli.record_frames.clone(),
+        fixed_dt: cli.fixed_dt,
+    });
 
     info!("Parsing command line");
     let mut game = game::Game::new(&settings, &harness.graphics_ctx, cli.server, cli.name);
