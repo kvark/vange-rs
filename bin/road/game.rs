@@ -2002,7 +2002,7 @@ impl Game {
     /// steps the leftover time every frame and is drawn as is. Remote
     /// cars already blend between snapshots every frame; they are drawn
     /// as `render_transform` leaves them.
-    fn update_render_motion(&mut self, delta: f32, player_quanta: Option<u32>) {
+    fn update_render_motion(&mut self, delta: f32, player_quanta: Option<u32>, held: bool) {
         let span = self.level.period();
         let period = (span.x, span.y);
         let quanta = player_quanta.unwrap_or(0);
@@ -2018,7 +2018,14 @@ impl Game {
         if self.net.is_some() && m.interpolate {
             // Blend the physics poses, then add the reconcile offset, so
             // a correction still fades in as it does without blending.
-            if quanta > 0 {
+            if held {
+                // Held (train ride, pad lock): physics is frozen and the
+                // ride moves the car every frame, not on quantum
+                // boundaries. Follow it directly instead of blending
+                // across quanta that did not step it.
+                m.local.record(*transform, true, period);
+                m.local.record(*transform, true, period);
+            } else if quanta > 0 {
                 if let Some(before) = before {
                     m.local.record(before, false, period);
                 }
@@ -2060,7 +2067,7 @@ impl Game {
             );
         }
         let rudder = dynamo.rudder;
-        let wheels = Self::wheel_mounts(player);
+        let wheels = Self::wheel_mounts(&player.car);
         let ground = Self::wheel_ground(&self.level, &local_drawn, &wheels);
         if m.wheels {
             m.local_wheels
@@ -2074,7 +2081,7 @@ impl Game {
                     *id,
                     r.net.render_transform,
                     r.net.rudder,
-                    Self::remote_wheel_mounts(r),
+                    Self::wheel_mounts(&r.car),
                 )
             })
             .collect();
@@ -2085,20 +2092,8 @@ impl Game {
         }
     }
 
-    fn wheel_mounts(agent: &Agent) -> Vec<([f32; 3], f32)> {
-        agent
-            .car
-            .model
-            .wheels
-            .iter()
-            .map(|w| (w.pos, w.radius as f32))
-            .collect()
-    }
-
-    fn remote_wheel_mounts(remote: &RemoteAgent) -> Vec<([f32; 3], f32)> {
-        remote
-            .car
-            .model
+    fn wheel_mounts(car: &config::car::CarInfo) -> Vec<([f32; 3], f32)> {
+        car.model
             .wheels
             .iter()
             .map(|w| (w.pos, w.radius as f32))
@@ -2189,6 +2184,17 @@ impl Game {
             return;
         }
         self.cam.loc -= shift;
+        // Render-side smoothing remembers poses in the old tile; move them
+        // too, or the crossing looks like a jump and snaps.
+        self.motion.local.shift(-shift);
+        if let Some(before) = &mut self.motion.before_last_quantum {
+            before.disp -= shift;
+        }
+        self.motion.damper.shift(-shift);
+        self.motion.local_wheels.shift(-shift);
+        for anim in self.motion.remote_wheels.values_mut() {
+            anim.shift(-shift);
+        }
         for agent in self.agents.iter_mut() {
             if let Physics::Cpu {
                 ref mut transform, ..
@@ -3157,6 +3163,7 @@ impl Game {
                     if ui.button("Disconnect").clicked() {
                         self.net = None;
                         self.remote_agents.clear();
+                        self.motion.remote_wheels.clear();
                         self.mp_state.connected = false;
                         self.mp_state.status = "Disconnected".to_string();
                     }
@@ -3560,6 +3567,7 @@ impl Game {
                     NetEvent::PlayerLeft { player_id } => {
                         log::info!("Remote player {} left", player_id);
                         self.remote_agents.remove(&player_id);
+                        self.motion.remote_wheels.remove(&player_id);
                     }
                     NetEvent::WorldState {
                         tick,
@@ -3788,6 +3796,7 @@ impl Game {
                         self.spiral_sync.reset();
                         log::warn!("Disconnected from server");
                         self.remote_agents.clear();
+                        self.motion.remote_wheels.clear();
                         self.mp_state.connected = false;
                         self.mp_state.status = "Disconnected".to_string();
                     }
@@ -4208,7 +4217,7 @@ impl Application for Game {
             self.step_remote_tracks(delta);
             self.sync.decay(delta);
         }
-        self.update_render_motion(delta, player_quanta);
+        self.update_render_motion(delta, player_quanta, hold_player);
 
         // Camera follow runs last so it sees the post-physics,
         // post-network-correction transform — no oscillation.
