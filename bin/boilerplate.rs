@@ -69,6 +69,7 @@ struct WindowContext {
     surface: wgpu::Surface<'static>,
     present_mode: wgpu::PresentMode,
     reload_on_focus: bool,
+    surface_usage: wgpu::TextureUsages,
     egui_state: egui_winit::State,
     depth_target: wgpu::TextureView,
 }
@@ -78,10 +79,24 @@ pub struct Harness {
     window_ctx: WindowContext,
     egui_renderer: egui_wgpu::Renderer,
     pub graphics_ctx: GraphicsContext,
+    record_frames: Option<std::path::PathBuf>,
+    fixed_dt: Option<f32>,
 }
 
 pub struct HarnessOptions {
     pub title: &'static str,
+    /// Debug: write every presented frame as `frame_NNNNN.png` into this
+    /// directory, for offline encoding (e.g. a steady 30 fps clip).
+    pub record_frames: Option<std::path::PathBuf>,
+    /// Debug: advance the simulation by this many seconds per frame
+    /// instead of by the wall clock.
+    pub fixed_dt: Option<f32>,
+}
+
+/// Debug-only frame readback of the presented surface.
+struct FrameRecorder {
+    dir: std::path::PathBuf,
+    index: u32,
 }
 
 impl Harness {
@@ -158,7 +173,14 @@ impl Harness {
         let color_format = vangers::render::pick_surface_format(&surface_caps.formats);
         log::info!("Color format: {color_format:?}");
         let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | if options.record_frames.is_some()
+                    && surface_caps.usages.contains(wgpu::TextureUsages::COPY_SRC)
+                {
+                    wgpu::TextureUsages::COPY_SRC
+                } else {
+                    wgpu::TextureUsages::empty()
+                },
             format: color_format,
             width: extent.width,
             height: extent.height,
@@ -202,9 +224,12 @@ impl Harness {
                 surface,
                 present_mode,
                 reload_on_focus: settings.window.reload_on_focus,
+                surface_usage: config.usage,
                 egui_state,
                 depth_target,
             },
+            record_frames: options.record_frames.clone(),
+            fixed_dt: options.fixed_dt,
             graphics_ctx: GraphicsContext {
                 device,
                 downlevel_caps,
@@ -223,6 +248,8 @@ impl Harness {
             window_ctx: win,
             egui_renderer,
             graphics_ctx: gfx,
+            record_frames,
+            fixed_dt,
         } = self;
 
         let mut handler = HarnessHandler {
@@ -232,6 +259,11 @@ impl Harness {
             app,
             last_time: std::time::Instant::now(),
             needs_reload: false,
+            fixed_dt,
+            recorder: record_frames.map(|dir| {
+                std::fs::create_dir_all(&dir).expect("Unable to create the frame directory");
+                FrameRecorder { dir, index: 0 }
+            }),
         };
 
         event_loop.set_control_flow(ControlFlow::Poll);
@@ -246,6 +278,8 @@ struct HarnessHandler<A> {
     app: A,
     last_time: std::time::Instant,
     needs_reload: bool,
+    fixed_dt: Option<f32>,
+    recorder: Option<FrameRecorder>,
 }
 
 impl<A: Application> ApplicationHandler for HarnessHandler<A> {
@@ -299,7 +333,7 @@ impl<A: Application> ApplicationHandler for HarnessHandler<A> {
                     depth_or_array_layers: 1,
                 };
                 let config = wgpu::SurfaceConfiguration {
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    usage: self.win.surface_usage,
                     format: self.gfx.color_format,
                     width: size.width,
                     height: size.height,
@@ -362,6 +396,10 @@ impl<A: Application> ApplicationHandler for HarnessHandler<A> {
     fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
         let duration = std::time::Instant::now() - self.last_time;
         self.last_time += duration;
+        let duration = match self.fixed_dt {
+            Some(dt) => std::time::Duration::from_secs_f32(dt),
+            None => duration,
+        };
 
         self.app
             .update(&self.gfx.device, &self.gfx.queue, duration.as_secs_f32());
@@ -450,7 +488,73 @@ impl<A: Application> ApplicationHandler for HarnessHandler<A> {
             self.egui_renderer.free_texture(&id);
         }
 
+        if let Some(recorder) = self.recorder.as_mut() {
+            recorder.save(&self.gfx, &frame.texture);
+        }
         frame.present();
         profiling::finish_frame!();
+    }
+}
+
+impl FrameRecorder {
+    fn save(&mut self, gfx: &GraphicsContext, texture: &wgpu::Texture) {
+        let (width, height) = (gfx.screen_size.width, gfx.screen_size.height);
+        let padded = (width * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+            * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let buffer = gfx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("frame readback"),
+            size: (padded * height) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = gfx
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("frame readback"),
+            });
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: Some(height),
+                },
+            },
+            gfx.screen_size,
+        );
+        gfx.queue.submit(Some(encoder.finish()));
+        let slice = buffer.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        gfx.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("frame readback failed");
+        let data = slice.get_mapped_range();
+        let bgra = matches!(
+            gfx.color_format,
+            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+        );
+        let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+        for row in data.chunks(padded as usize).take(height as usize) {
+            for px in row[..(width * 4) as usize].chunks(4) {
+                if bgra {
+                    rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
+                } else {
+                    rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
+                }
+            }
+        }
+        drop(data);
+        buffer.unmap();
+        let path = self.dir.join(format!("frame_{:05}.png", self.index));
+        self.index += 1;
+        let file = std::fs::File::create(&path).expect("Unable to create a frame file");
+        let mut enc = png::Encoder::new(std::io::BufWriter::new(file), width, height);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header()
+            .and_then(|mut w| w.write_image_data(&rgba))
+            .expect("Unable to write a frame");
     }
 }

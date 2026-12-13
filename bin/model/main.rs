@@ -13,8 +13,11 @@ fn main() {
     use clap::Parser as _;
     let cli = Cli::parse();
 
-    let (harness, settings) =
-        boilerplate::Harness::init(boilerplate::HarnessOptions { title: "model" });
+    let (harness, settings) = boilerplate::Harness::init(boilerplate::HarnessOptions {
+        title: "model",
+        record_frames: None,
+        fixed_dt: None,
+    });
 
     let app = app::ResourceView::new(cli.path.as_deref(), &settings, &harness.graphics_ctx);
 

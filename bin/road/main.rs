@@ -26,14 +26,26 @@ struct Cli {
     /// Controls go through the normal input path.
     #[arg(long)]
     autodrive: Option<String>,
+
+    /// Debug: write every presented frame as a PNG into this directory.
+    #[arg(long)]
+    record_frames: Option<std::path::PathBuf>,
+
+    /// Debug: advance the simulation by a fixed number of seconds per
+    /// frame instead of by the wall clock, e.g. `0.0333` for 30 fps.
+    #[arg(long)]
+    fixed_dt: Option<f32>,
 }
 
 fn main() {
     use clap::Parser as _;
     let cli = Cli::parse();
 
-    let (harness, settings) =
-        boilerplate::Harness::init(boilerplate::HarnessOptions { title: "road" });
+    let (harness, settings) = boilerplate::Harness::init(boilerplate::HarnessOptions {
+        title: "road",
+        record_frames: cli.record_frames.clone(),
+        fixed_dt: cli.fixed_dt,
+    });
 
     info!("Parsing command line");
     let mut game = game::Game::new(&settings, &harness.graphics_ctx, cli.server, cli.name);
