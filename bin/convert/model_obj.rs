@@ -306,6 +306,7 @@ pub fn load_geometry<P: Polygon>(path: PathBuf) -> Geometry<P> {
                 (n[0] * NORMALIZER) as i8,
                 (n[1] * NORMALIZER) as i8,
                 (n[2] * NORMALIZER) as i8,
+                0, // n_power: OBJ normals are diffuse
             ]
         })
         .collect();
