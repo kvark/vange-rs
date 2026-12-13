@@ -321,6 +321,12 @@ pub struct QuantClock {
 }
 
 impl QuantClock {
+    /// Physics time left over after the last whole quantum, in
+    /// `0..quant`: how far the next quantum has already elapsed. Render
+    /// interpolation uses it; the simulation does not read it.
+    pub fn carry(&self) -> f32 {
+        self.carry
+    }
     /// Cap on quanta per call, so a long hitch (window drag, breakpoint)
     /// does not turn into a burst of hundreds of steps.
     pub const MAX_QUANTA: u32 = 64;
