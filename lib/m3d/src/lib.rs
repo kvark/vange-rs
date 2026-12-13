@@ -372,9 +372,10 @@ impl<P: Polygon> Mesh<Geometry<P>> {
         log::debug!("\tReading {} normals...", num_normals);
         for _ in 0..num_normals {
             let norm = read_vec_i8(source);
-            let _something = source.read_i8().unwrap();
+            // Original `n_power`: specular exponent of this normal, 0 = diffuse.
+            let n_power = source.read_i8().unwrap();
             let _sort_info = source.read_u32::<E>().unwrap();
-            result.geometry.normals.push(norm);
+            result.geometry.normals.push([norm[0], norm[1], norm[2], n_power]);
         }
 
         log::debug!("\tReading {} polygons...", num_polygons);
@@ -439,8 +440,8 @@ impl<P: Polygon> Mesh<Geometry<P>> {
         }
 
         for n in &self.geometry.normals {
-            write_vec_i8(dest, *n);
-            dest.write_i8(0).unwrap();
+            write_vec_i8(dest, [n[0], n[1], n[2]]);
+            dest.write_i8(n[3]).unwrap();
             let sort_info = 0;
             dest.write_u32::<E>(sort_info).unwrap();
         }
