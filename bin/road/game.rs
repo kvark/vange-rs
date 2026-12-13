@@ -1438,6 +1438,7 @@ impl Game {
         if range.start != range.end {
             self.render.dirty_palette(range);
             self.render.set_light_modulation(bunch.light());
+            // A fade rewrites the palette wholesale, so the animation has
             // to start again from the colours it left behind.
             if !bunch.is_fading() {
                 self.palette.rebase(&self.level.palette);
