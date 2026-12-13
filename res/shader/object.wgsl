@@ -2,6 +2,7 @@
 
 const c_BodyColorId: u32 = 1u;
 const c_WheelColorId: u32 = 3u;
+const c_WindowColorId: u32 = 2u;
 
 struct Storage {
     bodies: array<Body>,
@@ -117,9 +118,6 @@ fn flood_z_at(world_y: f32) -> f32 {
 // Matches the documented fallback water tint from
 // `src/level/mod.rs::load` (`0 => (0.0, 0.0, 200.0), // blue (water)`)
 // and the surface tone in `water.wgsl`.
-const c_UnderwaterColor = vec3<f32>(0.0, 0.0, 200.0 / 255.0);
-// 1 / e-fold depth in world units. ~30 → ~95% blue at 90 units submerged.
-const c_UnderwaterDepthFactor: f32 = 1.0 / 30.0;
 
 // IEC 61966-2-1, as in the terrain shaders (#447).
 fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
@@ -181,17 +179,24 @@ fn color_fs(in: Varyings, @builtin(front_facing) is_front: bool) -> @location(0)
     // the body keeps only a small floor, and the larger floor that keeps
     // shadowed weapon and wheel faces from going black (their ramps start
     // at black) applies to those parts only.
-    let is_body = in.color_id != 5u && in.color_id != c_WheelColorId;
+    let is_body =
+        in.color_id != 5u && in.color_id != c_WheelColorId && in.color_id != c_WindowColorId;
     let ambient = select(0.22, 0.06, is_body);
     // The body's top faces sit well off the sun, so a plain n·L keeps
     // them in the middle of the ramp: flat and darker than the 1998
     // highlights. Scale the body's sun term so lit panels climb toward
     // the bright end of the original ramp, while faces turned away stay
     // low because the scale multiplies rather than lifts.
-    let lit_raw = sun * shadow_visibility;
+    // The cycle light scales the intensity, as in the original, rather
+    // than the resulting colour (which `light_color` already carries).
+    let cycle_light = clamp(u_Globals.camera_pos.w, 0.0, 1.0);
+    let lit_raw = sun * shadow_visibility * cycle_light;
     let lit = select(lit_raw, min(lit_raw * 1.8, 1.0), is_body);
     let diffuse = ambient + (1.0 - ambient) * lit;
-    var color = mix(dark, bright, clamp(diffuse, 0.0, 1.0)) * max(u_Globals.light_color.xyz, vec3<f32>(0.0));
+    // Undo the cycle scale baked into `light_color`; it is applied to the
+    // intensity above instead.
+    let sun_color = max(u_Globals.light_color.xyz, vec3<f32>(0.0)) / max(cycle_light, 0.001);
+    var color = mix(dark, bright, clamp(diffuse, 0.0, 1.0)) * sun_color;
     // Local lights are shadowed like the sun was in the original
     // (`fetch_shadow` scaled `max(sun, local)`).
     color += (bright - dark) * local * shadow_visibility * u_Globals.local_light_color.xyz;
@@ -200,21 +205,35 @@ fn color_fs(in: Varyings, @builtin(front_facing) is_front: bool) -> @location(0)
     if (in.power > 0.5) {
         let refl = reflect(-light, normal);
         let rv = max(0.0, dot(refl, view));
-        let spec = 0.35 * pow(rv, in.power) * sun * shadow_visibility;
-        color += vec3<f32>(spec) * u_Globals.light_color.xyz;
+        var spec = 0.35 * pow(rv, in.power) * sun * shadow_visibility * cycle_light;
+        // Shading runs in encoded values, so the white highlight is
+        // encoded too before it is added.
+        if (target_srgb) {
+            spec = linear_to_srgb(vec3<f32>(spec)).x;
+        }
+        color += vec3<f32>(spec) * sun_color;
     }
     let rim = pow(1.0 - max(0.0, dot(normal, view)), 3.0) * 0.12 * (0.3 + 0.7 * sun);
     color += (bright - dark) * rim;
 
-    // Underwater tint, kept partial so a submerged mechos keeps its
-    // colours and shading instead of turning into a flat blue silhouette.
+    // Underwater. The original draws a sprite that lands on water pixels
+    // through `WaterColorTable`, which replaces every colour past the
+    // water range with its grey (`vColor.vabs() >> 3`, src/units/hobj.cpp),
+    // so a submerged mechos reads as a grey shape, not a blue one. Turn
+    // the part below the water level grey here; the water pass is drawn
+    // before the vehicles so its blue surface does not cover them again.
     let surface = get_surface(in.position.xy);
     let water_z = flood_z_at(in.position.y);
-    let submersion = water_z - in.position.z;
-    if (surface.low_type == c_WaterTerrain && submersion > 0.0) {
-        let mix_amount = 0.06 * (1.0 - exp(-submersion * c_UnderwaterDepthFactor));
-        var water = c_UnderwaterColor;
-        color = mix(color, water, mix_amount);
+    if (surface.low_type == c_WaterTerrain && water_z - in.position.z > 0.0) {
+        var c = color;
+        if (target_srgb) {
+            c = srgb_to_linear(c);
+        }
+        let grey = dot(c, vec3<f32>(0.299, 0.587, 0.114));
+        color = vec3<f32>(grey);
+        if (target_srgb) {
+            color = linear_to_srgb(color);
+        }
     }
     if (target_srgb) {
         color = srgb_to_linear(color);

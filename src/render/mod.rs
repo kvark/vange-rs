@@ -842,6 +842,7 @@ impl Render {
             let mut constants =
                 global::Constants::new(cam, &lit, self.shadow.as_ref().map(|shadow| &shadow.cam))
                     .with_target_srgb(self.object.color_format.is_srgb());
+            constants = constants.with_light_scale(self.light_modulation);
             if let Some((pos, radius, color)) = self.local_light {
                 constants = constants.with_local_light(pos, radius, color);
             }
@@ -909,6 +910,11 @@ impl Render {
                 self.terrain.draw(&mut pass);
                 pass.pop_debug_group();
             }
+            pass.push_debug_group("water");
+            pass.set_bind_group(1, &self.terrain.bind_group, &[]);
+            self.water.draw(&mut pass);
+            pass.pop_debug_group();
+
             pass.push_debug_group("vehicles");
             pass.set_pipeline(&self.object.pipelines.main);
             pass.set_bind_group(1, &self.object.surface_bind_group, &[]);
@@ -920,11 +926,6 @@ impl Render {
                 self.terrain.draw(&mut pass);
                 pass.pop_debug_group();
             }
-
-            pass.push_debug_group("water");
-            pass.set_bind_group(1, &self.terrain.bind_group, &[]);
-            self.water.draw(&mut pass);
-            pass.pop_debug_group();
 
             if let Some(lines) = lines
                 && !lines.is_empty()
