@@ -2709,7 +2709,8 @@ impl Game {
         };
         for s in self.moving.triggers.sensors.iter() {
             if s.kind == level::vlc::sensor_kind::KEY_UPDATE {
-                let at = Vec3::new(s.pos.0 as f32, s.pos.1 as f32, s.z_range.0 as f32);
+                let ground = self.level.get_low_fast((s.pos.0, s.pos.1));
+                let at = Vec3::new(s.pos.0 as f32, s.pos.1 as f32, ground);
                 put(at, s.radius.max(40) as f32, 32.0 * pulse, [1.0; 3], true);
             }
         }
@@ -2726,7 +2727,9 @@ impl Game {
         for &(at, age) in self.flashes.iter() {
             // Ramps up over `LIGHT_FIRST_TIME`, then drains.
             let energy = 32.0 * (age / 0.15).min(1.0) * (1.0 - age / FLASH_LIFE).max(0.0);
-            put(at + Vec3::Z * 30.0, 90.0, energy, [1.0, 0.8, 0.5], false);
+            // Untinted like the rings: a `LightPoint` carries only an energy
+            // that raises the shade, no colour of its own.
+            put(at + Vec3::Z * 30.0, 90.0, energy, [1.0; 3], false);
         }
         for r in self.remote_agents.values().filter(|r| !r.net.in_escave) {
             let at = r.net.render_transform.disp + Vec3::Z * 25.0;

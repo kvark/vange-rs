@@ -95,6 +95,9 @@ fn focus_visibility(pos: vec3<f32>) -> f32 {
 // The original's dynamic map lights (`particle/light.cpp`): they raise the
 // terrain's shade under them, so the result scales the albedo. A ring lights
 // a band around its radius on the ground (`LIGHT_TYPE::TOR`).
+// Cap on the summed lift the map lights add to the albedo.
+const c_MapLightMax: f32 = 0.3;
+
 fn map_light(pos: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
     for (var i = 0u; i < 6u; i++) {
@@ -106,7 +109,11 @@ fn map_light(pos: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
         var f = 0.0;
         if (c.w > 0.5) {
             let t = (length(pos.xy - p.xy) - p.w) / max(p.w * 0.2, 4.0);
-            f = exp(-t * t);
+            // A ring is a line on the ground: it lights ground-facing
+            // surfaces near its own height, not the walls rising around
+            // it, so a station reads as an outline, not a flood.
+            let dz = (pos.z - p.z) / 60.0;
+            f = exp(-t * t) * exp(-dz * dz) * clamp(normal.z, 0.0, 1.0);
         } else {
             let to_l = p.xyz - pos;
             let dist = length(to_l);
@@ -115,7 +122,8 @@ fn map_light(pos: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
         }
         sum += c.rgb * f;
     }
-    return sum;
+    // Overlapping rings (a station cluster) must not stack into a flood.
+    return min(sum, vec3<f32>(c_MapLightMax));
 }
 
 fn closest_local_light(pos: vec3<f32>, normal: vec3<f32>) -> f32 {
