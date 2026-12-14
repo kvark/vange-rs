@@ -126,3 +126,51 @@ fn evaluate_color(ty: u32, pos: vec3<f32>, shadow_visibility: f32) -> vec4<f32> 
     let slope = palette_slope(ty, get_surface_gradient(pos));
     return shade_rgb(ty, pos, slope, shadow_visibility);
 }
+
+// ---------------------------------------------------------------------------
+// Cliff side faces.
+//
+// On a vertical wall every fragment down the face shares one map column, so
+// the height-field gradient (and with it the shade) is constant along the
+// wall's height: the face reads as one flat vertical streak. The painted
+// columns make this worse from high cameras, where those streaks project
+// radially as long spikes.
+//
+// Fix, shared by the height-field methods (paint, ray, slice, scatter):
+// rebuild the face normal from screen-space derivatives of the world
+// position, which is exact for the face being drawn, and use it where the
+// face turns vertical. Walls facing the sun then light up and walls facing
+// away fall into shade, so cliffs read as shaded relief. A small height
+// falloff down the face (the wall foot sits in its own shadow) breaks the
+// remaining flatness along the height.
+
+/// Side-face shade: geometric normal from derivatives, blended in by slant.
+fn evaluate_color_faced(ty: u32, pos: vec3<f32>, shadow_visibility: f32) -> vec4<f32> {
+    let slope = palette_slope(ty, get_surface_gradient(pos));
+    var geo = cross(dpdx(pos), dpdy(pos));
+    let geo_len = length(geo);
+    if (geo_len < 1e-8) {
+        return shade_rgb(ty, pos, slope, shadow_visibility);
+    }
+    geo = geo / geo_len;
+    // Terrain faces are seen from above or from the side; keep the normal
+    // pointing up (or outward for a wall) rather than into the ground.
+    if (geo.z < 0.0) {
+        geo = -geo;
+    }
+    let slant = 1.0 - geo.z;
+    let side = smoothstep(0.5, 0.85, slant);
+    if (side <= 0.0) {
+        return shade_rgb(ty, pos, slope, shadow_visibility);
+    }
+    let geo_slope = palette_slope_from_normal(ty, geo);
+    let mixed = mix(slope, geo_slope, side);
+
+    // Depth below the top edge of this wall: the higher of the neighbouring
+    // columns is the wall top. 0 at the lip, grows downward.
+    let suf = get_surface(pos.xy);
+    let top = select(suf.low_alt, suf.high_alt, pos.z >= suf.mid_alt);
+    let below = clamp((top - pos.z) / max(u_Surface.texture_scale.z * 0.25, 1.0), 0.0, 1.0);
+    let foot = 1.0 - side * 0.45 * below;
+    return shade_rgb(ty, pos, mixed, shadow_visibility * foot);
+}

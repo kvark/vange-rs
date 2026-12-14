@@ -49,6 +49,6 @@ fn vertex(
 @fragment
 fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     let visibility = fetch_shadow_visibility(in.plane_pos);
-    let terrain_color = evaluate_color(in.ty, in.world_pos, visibility);
+    let terrain_color = evaluate_color_faced(in.ty, in.world_pos, visibility);
     return apply_fog(terrain_color, in.plane_pos.xy);
 }
