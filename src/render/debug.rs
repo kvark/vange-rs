@@ -101,6 +101,11 @@ impl LineBuffer {
         self.vertices.is_empty() && self.splats.is_empty()
     }
 
+    /// Vertices queued for soft splats (6 per splat).
+    pub fn splat_len(&self) -> usize {
+        self.splats.len()
+    }
+
     /// A soft round splat facing the camera, alpha-blended with a radial
     /// falloff. `color` is packed linear RGBA, alpha at the centre.
     pub fn add_splat(&mut self, center: [f32; 3], radius: f32, color: u32) {

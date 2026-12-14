@@ -404,6 +404,18 @@ mod tests {
     }
 
     #[test]
+    fn dust_draws_soft_splats_not_lines() {
+        let mut sys = System::new();
+        sys.emit_dust(Vec3::new(10.0, 10.0, 80.0), 4.0);
+        let n = sys.particles().len();
+        assert!(n > 0);
+        let mut lines = LineBuffer::new();
+        sys.draw(&mut lines);
+        assert_eq!(lines.len(), 0, "no 1 px line stars");
+        assert_eq!(lines.splat_len(), 6 * n);
+    }
+
+    #[test]
     fn a_wheel_on_water_kicks_up_nothing() {
         let mut sys = System::new();
         sys.from_wheel(Vec3::new(10.0, 10.0, 80.0), 0, 4.0);
