@@ -37,6 +37,13 @@ pub fn pick_surface_format(formats: &[wgpu::TextureFormat]) -> wgpu::TextureForm
         .unwrap_or(wgpu::TextureFormat::Bgra8UnormSrgb)
 }
 
+/// Where the haze starts and where it is full: the far half of the view
+/// distance, or the last `fog.depth` units if that band is wider.
+pub fn fog_range(cam: &crate::space::Camera, fog: &settings::Fog) -> (f32, f32) {
+    let far = cam.depth_range().end;
+    ((far - fog.depth).min(far * 0.5), far)
+}
+
 #[cfg(test)]
 mod format_tests {
     use super::{Palette, pick_surface_format};
@@ -523,6 +530,9 @@ pub struct Render {
     /// Vehicle to keep visible through intervening terrain. `None` disables the hole.
     focus: Option<(glam::Vec3, f32)>,
     pub fog_config: settings::Fog,
+    /// Terrain coverage of the level the haze colour is weighted by, keyed
+    /// by the meta map it was sampled from.
+    haze_coverage: Option<((usize, usize), Vec<f32>)>,
     screen_size: wgpu::Extent3d,
 }
 
@@ -740,6 +750,7 @@ impl Render {
             local_light: None,
             focus: None,
             fog_config: settings.fog,
+            haze_coverage: None,
             screen_size: gfx.screen_size,
         }
     }
@@ -758,8 +769,11 @@ impl Render {
             ui.color_edit_button_rgb(&mut self.light_config.color);
         });
         ui.horizontal(|ui| {
-            ui.label("Fog color");
-            ui.color_edit_button_rgb(&mut self.fog_config.color);
+            // The haze colour is derived from the terrain every frame, so
+            // the swatch only shows it.
+            ui.label("Fog color (from terrain)");
+            let mut haze = self.fog_config.color;
+            ui.add_enabled_ui(false, |ui| ui.color_edit_button_rgb(&mut haze));
         });
         ui.add(egui::Slider::new(&mut self.fog_config.depth, 0.0..=100.0).text("Fog depth"));
         ui.group(|ui| {
@@ -843,6 +857,24 @@ impl Render {
                 global::Constants::new(cam, &lit, self.shadow.as_ref().map(|shadow| &shadow.cam))
                     .with_target_srgb(self.object.color_format.is_srgb());
             constants = constants.with_light_scale(self.light_modulation);
+            // The haze takes the terrain's own colours: the lit tones of
+            // each land type's fitted ramp, weighted by coverage, from the
+            // current (cycled) palette and dimmed by the cycle light. It also clears the
+            // background, so the horizon is the haze rather than a flat
+            // unrelated colour.
+            let key = (level.meta.as_ptr() as usize, level.meta.len());
+            if self.haze_coverage.as_ref().map(|c| c.0) != Some(key) {
+                self.haze_coverage = Some((key, terrain::material::terrain_coverage(level)));
+            }
+            let coverage = self.haze_coverage.as_ref().map_or(&[][..], |c| &c.1[..]);
+            self.fog_config.color = terrain::material::haze_color(
+                &level.palette,
+                &level.terrains,
+                coverage,
+                self.light_modulation,
+            );
+            let (fog_near, fog_far) = fog_range(cam, &self.fog_config);
+            constants = constants.with_fog(self.fog_config.color, fog_near, fog_far);
             if let Some((pos, radius, color)) = self.local_light {
                 constants = constants.with_local_light(pos, radius, color);
             }

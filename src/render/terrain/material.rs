@@ -54,6 +54,77 @@ pub fn fit_ramp(palette: &[[u8; 4]], colors: std::ops::Range<u8>) -> ([u8; 3], [
     (shadow, lit)
 }
 
+/// How much of the level each terrain type covers, from a strided sample
+/// of the meta map (double-level texels count their lower type). Sums to 1
+/// unless the level is empty.
+pub fn terrain_coverage(level: &crate::level::Level) -> Vec<f32> {
+    let bits = level.terrain_bits();
+    let mut counts = vec![0.0f32; level.terrains.len().max(1)];
+    let mut total = 0.0;
+    // A prime stride walks every column and row of a power-of-two map.
+    for &meta in level.meta.iter().step_by(13) {
+        let ty = bits.read(meta) as usize;
+        if let Some(c) = counts.get_mut(ty) {
+            *c += 1.0;
+            total += 1.0;
+        }
+    }
+    if total > 0.0 {
+        for c in counts.iter_mut() {
+            *c /= total;
+        }
+    }
+    counts
+}
+
+/// Distance haze colour in linear RGB: the lit-leaning tone of each land
+/// terrain's fitted ramp, weighted by how much of the level it covers, so
+/// the far ground fades toward the colour the near ground is made of.
+/// Water (type 0) is left out: a blue haze would tint every distance.
+/// Pure RGB from the current palette, so it follows the colour cycle.
+pub fn haze_color(
+    palette: &[[u8; 4]],
+    terrains: &[TerrainConfig],
+    coverage: &[f32],
+    light_scale: f32,
+) -> [f32; 3] {
+    const LIT_BIAS: f32 = 0.75;
+    // How far the tone moves toward its own luminance: the ramps' lit ends
+    // are saturated, and distance washes colour out.
+    const DESATURATE: f32 = 0.45;
+    // The cycle light dims the haze, but never below this share of it, so a
+    // night phase stays a dark olive instead of black.
+    const LIGHT_FLOOR: f32 = 0.55;
+    let mut sum = [0.0f32; 3];
+    let mut weight = 0.0f32;
+    for (i, terr) in terrains.iter().enumerate().skip(1) {
+        let w = coverage.get(i).copied().unwrap_or(0.0);
+        if w <= 0.0 {
+            continue;
+        }
+        let (shadow, lit) = fit_ramp(palette, terr.colors.clone());
+        for k in 0..3 {
+            let c = f32::from(shadow[k]) * (1.0 - LIT_BIAS) + f32::from(lit[k]) * LIT_BIAS;
+            sum[k] += c / 255.0 * w;
+        }
+        weight += w;
+    }
+    if weight <= 0.0 {
+        return [0.1, 0.2, 0.3];
+    }
+    let scale = LIGHT_FLOOR + (1.0 - LIGHT_FLOOR) * light_scale.clamp(0.0, 1.0);
+    let mean = sum.map(|v| v / weight);
+    let luma = 0.299 * mean[0] + 0.587 * mean[1] + 0.114 * mean[2];
+    mean.map(|v| {
+        let srgb = (v + (luma - v) * DESATURATE) * scale;
+        if srgb <= 0.04045 {
+            srgb / 12.92
+        } else {
+            ((srgb + 0.055) / 1.055).powf(2.4)
+        }
+    })
+}
+
 /// Two-row texture texels, row 0 = shadow sRGB, row 1 = lit sRGB,
 /// packed as Rgba8Unorm (the shader decodes after the lerp).
 pub fn pack_material_texels(palette: &[[u8; 4]], terrains: &[TerrainConfig]) -> Vec<[u8; 4]> {
@@ -69,7 +140,7 @@ pub fn pack_material_texels(palette: &[[u8; 4]], terrains: &[TerrainConfig]) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::{fit_ramp, pack_material_texels};
+    use super::{fit_ramp, haze_color, pack_material_texels};
     use crate::level::TerrainConfig;
 
     fn srgb_u8_to_linear(c: u8) -> f32 {
@@ -161,5 +232,34 @@ mod tests {
         // Row 1: both lits.
         assert_eq!(texels[2][..3], [40, 50, 60]);
         assert_eq!(texels[3][..3], [100, 110, 120]);
+    }
+
+    #[test]
+    fn haze_follows_the_covered_land_and_skips_water() {
+        let mut palette = [[0u8, 0, 0, 255]; 256];
+        for c in palette.iter_mut().skip(10).take(2) {
+            *c = [0, 0, 255, 255]; // water ramp: blue
+        }
+        for c in palette.iter_mut().skip(20).take(2) {
+            *c = [100, 160, 40, 255]; // land ramp: green
+        }
+        let terrains = [
+            TerrainConfig {
+                colors: 10..11,
+                ..Default::default()
+            },
+            TerrainConfig {
+                colors: 20..21,
+                ..Default::default()
+            },
+        ];
+        // Mostly water by coverage; the haze still comes from the land.
+        let haze = haze_color(&palette, &terrains, &[0.9, 0.1], 1.0);
+        assert!(haze[1] > haze[2] * 1.5, "{haze:?}");
+        // Dimmed by the cycle light, but not to black.
+        let dim = haze_color(&palette, &terrains, &[0.9, 0.1], 0.5);
+        assert!(dim[1] < haze[1] && dim[1] > haze[1] * 0.5, "{dim:?}");
+        let night = haze_color(&palette, &terrains, &[0.9, 0.1], 0.0);
+        assert!(night[1] > haze[1] * 0.2, "{night:?}");
     }
 }
