@@ -275,10 +275,14 @@ pub fn dust_colors(level: &Level, terrain: u8) -> (u32, u32) {
     };
     let (shadow, lit) =
         crate::render::terrain::material::fit_ramp(&level.palette, config.colors.clone());
+    // The ramp of the terrain under the wheel (type 1 on open ground), its
+    // lit-leaning tone: that is the ground colour the puff fades into.
     let mid = |k: usize| (f32::from(shadow[k]) * 0.3 + f32::from(lit[k]) * 0.7) / 255.0;
-    // Dust is paler than the ground it is made of.
-    let light = [0, 1, 2].map(|k| mid(k) + (1.0 - mid(k)) * 0.6);
     let ground = [0, 1, 2].map(mid);
+    // Dry dust is lighter and warmer than the ground it is thrown from, as
+    // the 1998 tan ticks were: pull the ground tone toward a pale ochre.
+    const OCHRE: [f32; 3] = [0.86, 0.74, 0.52];
+    let light = [0, 1, 2].map(|k| ground[k] + (OCHRE[k] - ground[k]) * 0.65);
     (pack_linear(light), pack_linear(ground))
 }
 
@@ -371,6 +375,7 @@ mod tests {
             "{ground:08x}"
         );
         assert!(g(light) > g(ground), "dust is paler than the ground");
+        assert!(r(light) > r(ground), "and warmer");
         assert_eq!(mix_packed(light, ground, 1.0), ground);
         assert_eq!(mix_packed(light, ground, 0.0), light);
     }
