@@ -544,6 +544,11 @@ impl Render {
         self.light_modulation = scale;
     }
 
+    /// How much of the authored light the cycle currently lets through.
+    pub fn light_modulation(&self) -> f32 {
+        self.light_modulation
+    }
+
     pub fn set_local_light(&mut self, pos: glam::Vec3, radius: f32, color: [f32; 3]) {
         self.local_light = Some((pos, radius, color));
     }

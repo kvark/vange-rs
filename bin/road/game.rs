@@ -38,6 +38,13 @@ fn debug_local_light() -> Option<(Vec3, f32, [f32; 3])> {
     Some((pos, radius, color))
 }
 
+/// `VANGE_CYCLE_LIGHT=<0..1>` overrides the cycle's light modulation on the
+/// render side, so a dark phase can be captured on demand. Debug only.
+fn debug_cycle_light() -> Option<f32> {
+    static LIGHT: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *LIGHT.get_or_init(|| std::env::var("VANGE_CYCLE_LIGHT").ok()?.trim().parse().ok())
+}
+
 /// Parse `VANGE_DEBUG_CAMERA=x,y,z,yaw_deg,pitch_deg`: pins the camera to an
 /// exact pose every frame (the chase is bypassed), so frame dumps of two
 /// builds line up pixel for pixel. Pitch is not clamped: 0 looks straight
@@ -4626,21 +4633,37 @@ impl Application for Game {
         self.batcher.clear();
         {
             let eye = self.cam.loc;
-            let mut best = (f32::MAX, eye);
+            let mut best = (f32::MAX, eye, Vec3::ZERO);
             for agent in self.agents.iter() {
                 let p = self.level.display_pos(agent.position(), eye);
                 let d = (p - eye).length_squared();
                 if d < best.0 {
-                    best = (d, p);
+                    let Physics::Cpu { ref transform, .. } = agent.physics;
+                    best = (d, p, transform.rot * Vec3::Y);
                 }
             }
+            if let Some(light) = debug_cycle_light() {
+                self.render.set_light_modulation(light);
+            }
+            // The car's pool of light: as the cycle darkens it tightens,
+            // brightens and slides ahead of the car, so a dark phase still
+            // shows the ground being driven over. In full light it is the
+            // same pool as before.
+            let dark = (1.0 - self.render.light_modulation()).clamp(0.0, 1.0);
+            let ahead = Vec3::new(best.2.x, best.2.y, 0.0).normalize_or_zero();
+            let pool_pos = best.1 + ahead * (45.0 * dark) + Vec3::Z * (25.0 * dark);
+            let pool_gain = 1.0 + 3.0 * dark;
+            let pool_radius = 420.0 * (1.0 - 0.55 * dark);
             // Optional look-dev override: VANGE_DEBUG_LOCAL_LIGHT=x,y,z,radius,r,g,b
             // so a colored point light can be captured without a code edit.
             if let Some((pos, radius, color)) = debug_local_light() {
                 self.render.set_local_light(pos, radius, color);
             } else {
-                self.render
-                    .set_local_light(best.1, 420.0, [1.0, 0.85, 0.55]);
+                self.render.set_local_light(
+                    pool_pos,
+                    pool_radius,
+                    [1.0, 0.85, 0.55].map(|c| c * pool_gain),
+                );
             }
             if let Some(player) = self.agents.iter().find(|a| a.spirit == Spirit::Player) {
                 let p = self.level.display_pos(player.position(), eye);
