@@ -124,9 +124,23 @@ pub fn haze_color(
     let mean = sum.map(|v| v / weight);
     let luma = 0.299 * mean[0] + 0.587 * mean[1] + 0.114 * mean[2];
     let tone = mean.map(|v| (v + (luma - v) * DESATURATE) * scale);
-    let cap = (MAX_LUMA / (0.299 * tone[0] + 0.587 * tone[1] + 0.114 * tone[2]).max(1e-4)).min(1.0);
+    let mut tone = tone.map(|v| {
+        v * (MAX_LUMA / (0.299 * tone[0] + 0.587 * tone[1] + 0.114 * tone[2]).max(1e-4)).min(1.0)
+    });
+    // The grass ramps are a saturated green; the reference haze is olive.
+    // Halve the green excess over red, give a quarter of it back to red and
+    // trim a little blue,
+    // which takes the pinned sky from 53,81,49 to about the target 60,67,47.
+    const OLIVE_GREEN: f32 = 0.5;
+    const OLIVE_RED: f32 = 0.25;
+    const OLIVE_BLUE: f32 = 0.07;
+    let excess = (tone[1] - tone[0]).max(0.0);
+    tone[1] -= excess * OLIVE_GREEN;
+    tone[0] += excess * OLIVE_RED;
+    tone[2] -= excess * OLIVE_BLUE;
+    tone = tone.map(|v| v.min(1.0));
     tone.map(|v| {
-        let srgb = v * cap;
+        let srgb = v;
         if srgb <= 0.04045 {
             srgb / 12.92
         } else {
@@ -297,5 +311,39 @@ mod tests {
             luma(flare) < 0.065 && luma(flare) >= luma(dim),
             "{flare:?} {dim:?}"
         );
+    }
+
+    #[test]
+    fn haze_hue_is_olive_not_grass_green() {
+        // A saturated grass-green ramp, as Podish's type 1 is.
+        let mut palette = [[0u8, 0, 0, 255]; 256];
+        palette
+            .iter_mut()
+            .skip(10)
+            .take(2)
+            .for_each(|e| *e = [40, 110, 40, 255]);
+        let terrains = [
+            TerrainConfig {
+                colors: 0..2,
+                ..Default::default()
+            },
+            TerrainConfig {
+                colors: 10..12,
+                ..Default::default()
+            },
+        ];
+        let to_srgb = |l: f32| {
+            let s = if l <= 0.0031308 {
+                l * 12.92
+            } else {
+                1.055 * l.powf(1.0 / 2.4) - 0.055
+            };
+            s * 255.0
+        };
+        let [r, g, b] = haze_color(&palette, &terrains, &[0.0, 1.0], 1.0).map(to_srgb);
+        // Olive: red close under green, blue well below both. Grass green
+        // would have G far above R (the pinned sky read 53,81,49 before).
+        assert!(r > g * 0.8 && r < g * 1.05, "{r} {g} {b}");
+        assert!(b < g * 0.85 && b > g * 0.55, "{r} {g} {b}");
     }
 }
