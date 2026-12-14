@@ -214,8 +214,10 @@ fn color_fs(in: Varyings, @builtin(front_facing) is_front: bool) -> @location(0)
         let grime = mix(0.62, 1.0, smoothstep(0.15, 0.75, h));
         let m = in.model_pos * 0.09;
         let mottle = 0.5 + 0.25 * (sin(m.x * 1.7 + sin(m.y * 1.3)) + sin(m.y * 2.1 + m.z * 1.1));
-        let worn = mix(color, vec3<f32>(dot(color, vec3<f32>(0.299, 0.587, 0.114))), 0.25);
-        color = worn * grime * mix(0.86, 1.04, mottle);
+        // The 1998 paint is slightly less than fully saturated, so a
+        // small 6% pull toward luminance, not the earlier 25%.
+        let luma = dot(color, vec3<f32>(0.299, 0.587, 0.114));
+        color = mix(color, vec3<f32>(luma), 0.06) * grime * mix(0.86, 1.04, mottle);
     }
 
     let view = normalize(u_Globals.camera_pos.xyz - in.position);
