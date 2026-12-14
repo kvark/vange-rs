@@ -47,6 +47,14 @@ fn debug_camera() -> Option<(Vec3, glam::Quat)> {
     *CAMERA.get_or_init(parse_debug_camera)
 }
 
+/// `VANGE_PALETTE_PHASE=<0..1>` freezes the palette animation at that point of
+/// its swing (0.25 brightest, 0.75 darkest) so captures of two builds agree.
+/// Debug only.
+fn palette_phase() -> Option<f32> {
+    static PHASE: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *PHASE.get_or_init(|| std::env::var("VANGE_PALETTE_PHASE").ok()?.trim().parse().ok())
+}
+
 fn parse_debug_camera() -> Option<(Vec3, glam::Quat)> {
     let raw = std::env::var("VANGE_DEBUG_CAMERA").ok()?;
     let mut parts = raw.split(',');
@@ -4132,7 +4140,10 @@ impl Application for Game {
 
         self.step_cycle(delta);
         if !self.cycle.as_ref().is_some_and(|b| b.is_fading()) {
-            let range = self.palette.step(&mut self.level, delta);
+            let range = match palette_phase() {
+                Some(turns) => self.palette.pin_phase(&mut self.level, turns),
+                None => self.palette.step(&mut self.level, delta),
+            };
             self.render.dirty_palette(range);
         }
 
