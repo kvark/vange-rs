@@ -125,10 +125,11 @@ impl PoseTrack {
     /// Move every stored pose by `shift` (a torus rebase), keeping the
     /// blend where it is.
     pub fn shift(&mut self, shift: Vec3) {
-        for pose in [&mut self.prev, &mut self.curr, &mut self.drawn] {
-            if let Some(p) = pose {
-                p.disp += shift;
-            }
+        for pose in [&mut self.prev, &mut self.curr, &mut self.drawn]
+            .into_iter()
+            .flatten()
+        {
+            pose.disp += shift;
         }
     }
 }
@@ -177,7 +178,7 @@ fn rotvec(q: Quat) -> Vec3 {
 impl CameraDamper {
     /// Move the stored camera position by `shift` (a torus rebase).
     pub fn shift(&mut self, shift: Vec3) {
-        if let Some(l) = &mut self.loc {
+        if let Some(l) = self.loc.as_mut() {
             *l += shift;
         }
     }
@@ -240,7 +241,7 @@ pub const MAX_COMPRESS: f32 = 2.5;
 impl WheelAnim {
     /// Move the stored last position by `shift` (a torus rebase).
     pub fn shift(&mut self, shift: Vec3) {
-        if let Some(l) = &mut self.last {
+        if let Some(l) = self.last.as_mut() {
             *l += shift;
         }
     }
