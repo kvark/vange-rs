@@ -84,9 +84,7 @@ impl PoseTrack {
                     self.drawn = Some(pose);
                 }
             }
-            (Some(prev), Some(curr)) if !stepped && pose_distance(&curr, &pose, period) < 1e-6 => {
-                let _ = prev;
-            }
+            (Some(_), Some(curr)) if !stepped && pose_distance(&curr, &pose, period) < 1e-6 => {}
             (Some(_), Some(curr)) => {
                 // No quantum: a reconcile offset or decay may still move
                 // the drawn pose. Carry the change into both ends so the
@@ -123,7 +121,22 @@ impl PoseTrack {
     pub fn reset(&mut self) {
         *self = Self::default();
     }
+
+    /// Move every stored pose by `shift` (a torus rebase), keeping the
+    /// blend where it is.
+    pub fn shift(&mut self, shift: Vec3) {
+        for pose in [&mut self.prev, &mut self.curr, &mut self.drawn]
+            .into_iter()
+            .flatten()
+        {
+            pose.disp += shift;
+        }
+    }
 }
+
+/// A camera turn larger than this between frames (radians) is a reset
+/// (respawn, escave exit, teleport), not motion.
+pub const SNAP_ANGLE: f32 = 1.0;
 
 /// Critically damped spring state for the chase camera.
 #[derive(Clone, Debug, Default)]
@@ -163,14 +176,26 @@ fn rotvec(q: Quat) -> Vec3 {
 }
 
 impl CameraDamper {
+    /// Move the stored camera position by `shift` (a torus rebase).
+    pub fn shift(&mut self, shift: Vec3) {
+        if let Some(l) = self.loc.as_mut() {
+            *l += shift;
+        }
+    }
+
     /// Ease (`loc`, `rot`) toward the chase pose. `omega` is the spring
     /// frequency in rad/s: higher follows tighter. `omega <= 0` disables
     /// the damper and returns the chase pose unchanged. A jump over
-    /// [`SNAP_DISTANCE`] (teleport, respawn, camera reset) snaps.
+    /// [`SNAP_DISTANCE`], or a turn over [`SNAP_ANGLE`] (teleport, respawn,
+    /// escave exit, camera reset), snaps.
     pub fn apply(&mut self, loc: Vec3, rot: Quat, dt: f32, omega: f32) -> (Vec3, Quat) {
+        let turned = self
+            .rot
+            .is_some_and(|r| rotvec(rot * r.inverse()).length() > SNAP_ANGLE);
         let reset = omega <= 0.0
             || dt <= 0.0
             || self.loc.is_none()
+            || turned
             || self.loc.is_some_and(|l| (l - loc).length() > SNAP_DISTANCE);
         if reset {
             self.loc = Some(loc);
@@ -214,6 +239,13 @@ pub const MAX_DROOP: f32 = 3.0;
 pub const MAX_COMPRESS: f32 = 2.5;
 
 impl WheelAnim {
+    /// Move the stored last position by `shift` (a torus rebase).
+    pub fn shift(&mut self, shift: Vec3) {
+        if let Some(l) = self.last.as_mut() {
+            *l += shift;
+        }
+    }
+
     /// Advance the animation by `dt` seconds.
     ///
     /// `drawn` is the pose drawn this frame; the ground speed comes from
@@ -308,7 +340,7 @@ mod tests {
         // x must advance by the same amount each frame once warmed up.
         let mut t = PoseTrack::default();
         let p = (0.0, 0.0);
-        let (mut carry, mut x, mut clock) = (0.0f32, 0.0f32, 0.0f32);
+        let (mut carry, mut x) = (0.0f32, 0.0f32);
         let mut xs = Vec::new();
         for _ in 0..60 {
             carry += 1.0 / 60.0;
@@ -320,9 +352,7 @@ mod tests {
             }
             t.record(at(x), stepped, p);
             xs.push(t.blend(carry / 0.1, p).disp.x);
-            clock += 1.0 / 60.0;
         }
-        let _ = clock;
         let d: Vec<f32> = xs.windows(2).map(|w| w[1] - w[0]).collect();
         let tail = &d[12..];
         let mean = tail.iter().sum::<f32>() / tail.len() as f32;
@@ -338,6 +368,64 @@ mod tests {
         t.record(at(5.0), true, p);
         t.record(at(500.0), true, p);
         assert!((t.blend(0.3, p).disp.x - 500.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn torus_shift_keeps_the_blend() {
+        let mut t = PoseTrack::default();
+        let p = (4096.0, 16384.0);
+        t.record(at(10.0), true, p);
+        t.record(at(20.0), true, p);
+        let before = t.blend(0.5, p).disp.x;
+        let shift = Vec3::new(-4096.0, 0.0, 0.0);
+        t.shift(shift);
+        // A blended pose is wrapped into the level, so a whole-tile shift
+        // leaves it where it was, and the shifted physics pose that follows
+        // is no jump: the blend does not snap to it.
+        let after = t.blend(0.5, p).disp.x;
+        assert!((after - before).abs() < 1e-3, "{before} {after}");
+        t.record(at(20.0 - 4096.0), false, p);
+        assert!((t.blend(0.5, p).disp.x - before).abs() < 1e-3);
+        let mut d = CameraDamper::default();
+        d.apply(Vec3::new(5.0, 0.0, 0.0), Quat::IDENTITY, 1.0 / 60.0, 10.0);
+        d.shift(shift);
+        // Following a target moved by the same shift does not snap or lag.
+        let (l, _) = d.apply(
+            Vec3::new(5.0, 0.0, 0.0) + shift,
+            Quat::IDENTITY,
+            1.0 / 60.0,
+            10.0,
+        );
+        assert!((l.x - (5.0 - 4096.0)).abs() < 1e-3, "{l:?}");
+        let mut w = WheelAnim::default();
+        let wheels = [([0.0; 3], 4.0)];
+        let along = |y: f32| Transform {
+            disp: Vec3::new(0.0, y, 0.0),
+            ..at(0.0)
+        };
+        w.update(1.0 / 60.0, &along(16383.0), p, 0.0, &wheels, &[None]);
+        // The car crosses the seam and the rebase shifts the stored position.
+        w.shift(Vec3::new(0.0, -16384.0, 0.0));
+        w.update(1.0 / 60.0, &along(1.0), p, 0.0, &wheels, &[None]);
+        assert!(w.spin[0] > 0.0, "spin lost across the shift: {}", w.spin[0]);
+    }
+
+    #[test]
+    fn damper_snaps_on_orientation_reset() {
+        let mut d = CameraDamper::default();
+        d.apply(Vec3::ZERO, Quat::IDENTITY, 1.0 / 60.0, 10.0);
+        let turned = Quat::from_rotation_z(2.0);
+        let (_, r) = d.apply(Vec3::ZERO, turned, 1.0 / 60.0, 10.0);
+        assert!(r.dot(turned).abs() > 0.9999, "did not snap: {r:?}");
+        // A small turn is still eased.
+        let mut d = CameraDamper::default();
+        d.apply(Vec3::ZERO, Quat::IDENTITY, 1.0 / 60.0, 10.0);
+        let small = Quat::from_rotation_z(0.1);
+        let (_, r) = d.apply(Vec3::ZERO, small, 1.0 / 60.0, 10.0);
+        assert!(
+            r.dot(small).abs() < 0.9999,
+            "snapped on a small turn: {r:?}"
+        );
     }
 
     #[test]
