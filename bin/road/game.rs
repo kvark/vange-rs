@@ -43,6 +43,11 @@ fn debug_local_light() -> Option<(Vec3, f32, [f32; 3])> {
 /// builds line up pixel for pixel. Pitch is not clamped: 0 looks straight
 /// down, 90 looks along the horizon, and yaw 0 faces +Y. Debug only.
 fn debug_camera() -> Option<(Vec3, glam::Quat)> {
+    static CAMERA: std::sync::OnceLock<Option<(Vec3, glam::Quat)>> = std::sync::OnceLock::new();
+    *CAMERA.get_or_init(parse_debug_camera)
+}
+
+fn parse_debug_camera() -> Option<(Vec3, glam::Quat)> {
     let raw = std::env::var("VANGE_DEBUG_CAMERA").ok()?;
     let mut parts = raw.split(',');
     let mut next = || parts.next()?.trim().parse::<f32>().ok();
