@@ -4654,14 +4654,13 @@ impl Application for Game {
             // drawn at: the interpolated render pose for our own car and
             // the snapshot-blended one for remote players.
             let mut best = (f32::MAX, eye, Vec3::ZERO);
-            let drawn = self.motion.local.drawn;
             let poses = self
                 .agents
                 .iter()
                 .map(|agent| {
                     let Physics::Cpu { ref transform, .. } = agent.physics;
-                    match drawn {
-                        Some(d) if agent.spirit == Spirit::Player => d,
+                    match agent.spirit {
+                        Spirit::Player => self.local_render_pose(self.sync.drawn(transform)),
                         _ => *transform,
                     }
                 })
