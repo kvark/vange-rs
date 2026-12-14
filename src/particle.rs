@@ -220,7 +220,12 @@ impl System {
             if p.kind == Kind::Dust {
                 // A puff: a small star that spreads as it settles.
                 let r = DUST_TICK * (0.6 + 1.2 * t);
-                for d in [Vec3::X, Vec3::Y, Vec3::new(0.7, 0.7, 0.0), Vec3::new(0.7, -0.7, 0.0)] {
+                for d in [
+                    Vec3::X,
+                    Vec3::Y,
+                    Vec3::new(0.7, 0.7, 0.0),
+                    Vec3::new(0.7, -0.7, 0.0),
+                ] {
                     let a = p.pos - d * r * 0.5;
                     let b = p.pos + d * r * 0.5 + Vec3::Z * r * 0.3;
                     lines.add([a.x, a.y, a.z], [b.x, b.y, b.z], color);
@@ -361,7 +366,10 @@ mod tests {
         let g = |c: u32| (c >> 8) & 0xFF;
         let r = |c: u32| c & 0xFF;
         let b = |c: u32| (c >> 16) & 0xFF;
-        assert!(g(ground) > r(ground) && g(ground) > b(ground), "{ground:08x}");
+        assert!(
+            g(ground) > r(ground) && g(ground) > b(ground),
+            "{ground:08x}"
+        );
         assert!(g(light) > g(ground), "dust is paler than the ground");
         assert_eq!(mix_packed(light, ground, 1.0), ground);
         assert_eq!(mix_packed(light, ground, 0.0), light);
