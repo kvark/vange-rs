@@ -116,6 +116,31 @@ fn bay_damage(bay: usize) -> u32 {
         .damage()
 }
 
+/// The Fostral level, when the server can really load game data here: the
+/// level file exists *and* `config/settings.ron` points at a data directory
+/// with `common.prm`. Checking the level alone let these tests run (and
+/// panic in the server with "Unable to open game file: common.prm") on a
+/// machine that has the level but no local settings, which CI never does.
+fn fostral_with_game_data(test: &str) -> Option<std::path::PathBuf> {
+    use vangers::config;
+    let fostral = std::path::PathBuf::from("/workspace/vange-data/thechain/fostral/world.ini");
+    if !fostral.is_file() {
+        eprintln!("skip {test}: no Fostral data");
+        return None;
+    }
+    let settings = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/settings.ron");
+    let has_data = settings
+        .is_file()
+        .then(|| config::Settings::try_load(settings.to_str().unwrap()))
+        .flatten()
+        .is_some_and(|s| s.check_path("common.prm"));
+    if !has_data {
+        eprintln!("skip {test}: config/settings.ron does not point at game data");
+        return None;
+    }
+    Some(fostral)
+}
+
 fn quanta_per_sec() -> f32 {
     use vangers::config;
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/settings.ron");
@@ -532,11 +557,9 @@ fn test_reconnect_restores_last_pose() {
 #[test]
 fn test_reconnect_restores_cirtainer() {
     // Needs game data so WorldState carries CycleState (per-player held).
-    let fostral = std::path::Path::new("/workspace/vange-data/thechain/fostral/world.ini");
-    if !fostral.is_file() {
-        eprintln!("skip test_reconnect_restores_cirtainer: no Fostral data");
+    let Some(fostral) = fostral_with_game_data("test_reconnect_restores_cirtainer") else {
         return;
-    }
+    };
 
     // Seed held only on fresh spawn; reclaim must restore from LastPose, not re-seed.
     let server = ServerProcess::start_with(
@@ -1458,11 +1481,9 @@ fn test_duel_spawn_places_pair_facing_each_other() {
 /// straight through).
 #[test]
 fn test_duel_slow_ram_shoves_parked_car() {
-    let fostral = std::path::Path::new("/workspace/vange-data/thechain/fostral/world.ini");
-    if !fostral.is_file() {
-        eprintln!("skip test_duel_slow_ram_shoves_parked_car: no Fostral data");
+    let Some(fostral) = fostral_with_game_data("test_duel_slow_ram_shoves_parked_car") else {
         return;
-    }
+    };
     let server = ServerProcess::start_with_args(fostral.to_str().unwrap(), &[], &["--duel-spawn"]);
     let join = |name: &str| {
         let mut c = server.connect();
