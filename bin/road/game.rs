@@ -40,7 +40,8 @@ fn debug_local_light() -> Option<(Vec3, f32, [f32; 3])> {
 
 /// Parse `VANGE_DEBUG_CAMERA=x,y,z,yaw_deg,pitch_deg`: pins the camera to an
 /// exact pose every frame (the chase is bypassed), so frame dumps of two
-/// builds line up pixel for pixel.
+/// builds line up pixel for pixel. Pitch is not clamped: 0 looks straight
+/// down, 90 looks along the horizon, and yaw 0 faces +Y. Debug only.
 fn debug_camera() -> Option<(Vec3, glam::Quat)> {
     let raw = std::env::var("VANGE_DEBUG_CAMERA").ok()?;
     let mut parts = raw.split(',');
