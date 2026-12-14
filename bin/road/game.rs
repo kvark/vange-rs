@@ -38,6 +38,21 @@ fn debug_local_light() -> Option<(Vec3, f32, [f32; 3])> {
     Some((pos, radius, color))
 }
 
+/// Parse `VANGE_DEBUG_CAMERA=x,y,z,yaw_deg,pitch_deg`: pins the camera to an
+/// exact pose every frame (the chase is bypassed), so frame dumps of two
+/// builds line up pixel for pixel. Pitch is not clamped: 0 looks straight
+/// down, 90 looks along the horizon, and yaw 0 faces +Y. Debug only.
+fn debug_camera() -> Option<(Vec3, glam::Quat)> {
+    let raw = std::env::var("VANGE_DEBUG_CAMERA").ok()?;
+    let mut parts = raw.split(',');
+    let mut next = || parts.next()?.trim().parse::<f32>().ok();
+    let loc = Vec3::new(next()?, next()?, next()?);
+    let (yaw, pitch) = (next()?, next()?);
+    let rot = glam::Quat::from_rotation_z(yaw.to_radians())
+        * glam::Quat::from_rotation_x(pitch.to_radians());
+    Some((loc, rot))
+}
+
 use std::collections::HashMap;
 use std::fs::File;
 use std::path::PathBuf;
@@ -4199,6 +4214,10 @@ impl Application for Game {
         // post-network-correction transform — no oscillation.
         self.update_follow_camera(delta);
         self.damp_camera(delta);
+        if let Some((loc, rot)) = debug_camera() {
+            self.cam.loc = loc;
+            self.cam.rot = rot;
+        }
         self.motion.stats.sample(self.cam.loc, delta);
     }
 
