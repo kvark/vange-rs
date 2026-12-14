@@ -104,7 +104,7 @@ fn cast_ray_to_map(base: vec3<f32>, far: vec3<f32>) -> CastPoint {
 
 fn color_point(pt: CastPoint, visibility: f32) -> vec4<f32> {
     let cave_visibility = select(1.0, 0.25, pt.is_underground);
-    return evaluate_color_faced(pt.ty, pt.pos, cave_visibility * visibility);
+    return evaluate_color(pt.ty, pt.pos, cave_visibility * visibility);
 }
 
 struct RayInput {

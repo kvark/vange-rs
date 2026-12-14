@@ -255,7 +255,7 @@ fn draw_color(@builtin(position) frag_coord: vec4<f32>) -> FragOutput {
     }
 
     let visibility = fetch_shadow_visibility(pt.pos);
-    var frag_color = apply_fog(evaluate_color_faced(pt.ty, pt.pos, visibility), pt.pos.xy);
+    var frag_color = apply_fog(evaluate_color(pt.ty, pt.pos, visibility), pt.pos.xy);
     frag_color.a = focus_opacity(pt.pos, frag_coord.xy);
     let actual_color = mix(frag_color, debug_color, debug_color.a);
 
