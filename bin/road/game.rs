@@ -53,8 +53,13 @@ fn parse_debug_camera() -> Option<(Vec3, glam::Quat)> {
     let mut next = || parts.next()?.trim().parse::<f32>().ok();
     let loc = Vec3::new(next()?, next()?, next()?);
     let (yaw, pitch) = (next()?, next()?);
+    // The road camera draws with `scale.y = -1` and builds its rotations with
+    // `Camera::look_rotation`, whose camera axes are (-right, -up, -forward).
+    // A plain yaw/pitch rotation is that turned 180 degrees about the view
+    // axis, so it needs the same roll to come out right way up.
     let rot = glam::Quat::from_rotation_z(yaw.to_radians())
-        * glam::Quat::from_rotation_x(pitch.to_radians());
+        * glam::Quat::from_rotation_x(pitch.to_radians())
+        * glam::Quat::from_rotation_z(std::f32::consts::PI);
     Some((loc, rot))
 }
 
