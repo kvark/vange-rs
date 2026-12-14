@@ -219,7 +219,7 @@ impl System {
             let color = mix_packed(p.color, p.fade_to, t);
             if p.kind == Kind::Dust {
                 // A puff: a small star that spreads as it settles.
-                let r = DUST_TICK * (0.6 + 1.2 * t);
+                let r = DUST_TICK * (1.5 + 2.0 * t);
                 for d in [
                     Vec3::X,
                     Vec3::Y,
@@ -277,7 +277,7 @@ pub fn dust_colors(level: &Level, terrain: u8) -> (u32, u32) {
         crate::render::terrain::material::fit_ramp(&level.palette, config.colors.clone());
     let mid = |k: usize| (f32::from(shadow[k]) * 0.3 + f32::from(lit[k]) * 0.7) / 255.0;
     // Dust is paler than the ground it is made of.
-    let light = [0, 1, 2].map(|k| mid(k) + (1.0 - mid(k)) * 0.35);
+    let light = [0, 1, 2].map(|k| mid(k) + (1.0 - mid(k)) * 0.6);
     let ground = [0, 1, 2].map(mid);
     (pack_linear(light), pack_linear(ground))
 }
