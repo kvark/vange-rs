@@ -55,14 +55,19 @@ pub fn fit_ramp(palette: &[[u8; 4]], colors: std::ops::Range<u8>) -> ([u8; 3], [
 }
 
 /// How much of the level each terrain type covers, from a strided sample
-/// of the meta map (double-level texels count their lower type). Sums to 1
-/// unless the level is empty.
+/// of the meta map. A double-level pair counts once, by its upper type: that
+/// is the surface seen from above, and the one the far ground fades from.
+/// Sums to 1 unless the level is empty.
 pub fn terrain_coverage(level: &crate::level::Level) -> Vec<f32> {
     let bits = level.terrain_bits();
     let mut counts = vec![0.0f32; level.terrains.len().max(1)];
     let mut total = 0.0;
     // A prime stride walks every column and row of a power-of-two map.
-    for &meta in level.meta.iter().step_by(13) {
+    for (i, &meta) in level.meta.iter().enumerate().step_by(13) {
+        // Even texel of a double-level pair holds the lower type, odd the upper.
+        if meta & crate::level::DOUBLE_LEVEL != 0 && i & 1 == 0 {
+            continue;
+        }
         let ty = bits.read(meta) as usize;
         if let Some(c) = counts.get_mut(ty) {
             *c += 1.0;
@@ -95,6 +100,9 @@ pub fn haze_color(
     // The cycle light dims the haze, but never below this share of it, so a
     // night phase stays a dark olive instead of black.
     const LIGHT_FLOOR: f32 = 0.55;
+    // The palette animation swings the ramps to nearly twice their resting
+    // brightness; the haze is held to the resting reference (about 60,67,47).
+    const MAX_LUMA: f32 = 0.27;
     let mut sum = [0.0f32; 3];
     let mut weight = 0.0f32;
     for (i, terr) in terrains.iter().enumerate().skip(1) {
@@ -115,8 +123,10 @@ pub fn haze_color(
     let scale = LIGHT_FLOOR + (1.0 - LIGHT_FLOOR) * light_scale.clamp(0.0, 1.0);
     let mean = sum.map(|v| v / weight);
     let luma = 0.299 * mean[0] + 0.587 * mean[1] + 0.114 * mean[2];
-    mean.map(|v| {
-        let srgb = (v + (luma - v) * DESATURATE) * scale;
+    let tone = mean.map(|v| (v + (luma - v) * DESATURATE) * scale);
+    let cap = (MAX_LUMA / (0.299 * tone[0] + 0.587 * tone[1] + 0.114 * tone[2]).max(1e-4)).min(1.0);
+    tone.map(|v| {
+        let srgb = v * cap;
         if srgb <= 0.04045 {
             srgb / 12.92
         } else {
@@ -241,7 +251,7 @@ mod tests {
             *c = [0, 0, 255, 255]; // water ramp: blue
         }
         for c in palette.iter_mut().skip(20).take(2) {
-            *c = [100, 160, 40, 255]; // land ramp: green
+            *c = [50, 80, 20, 255]; // land ramp: green
         }
         let terrains = [
             TerrainConfig {
@@ -261,5 +271,31 @@ mod tests {
         assert!(dim[1] < haze[1] && dim[1] > haze[1] * 0.5, "{dim:?}");
         let night = haze_color(&palette, &terrains, &[0.9, 0.1], 0.0);
         assert!(night[1] > haze[1] * 0.2, "{night:?}");
+    }
+
+    #[test]
+    fn haze_stays_near_the_reference_when_the_palette_flares() {
+        let ramp = |c: [u8; 4]| {
+            let mut palette = [[0u8, 0, 0, 255]; 256];
+            palette.iter_mut().skip(10).take(2).for_each(|e| *e = c);
+            palette
+        };
+        let terrains = [
+            TerrainConfig {
+                colors: 0..2,
+                ..Default::default()
+            },
+            TerrainConfig {
+                colors: 10..12,
+                ..Default::default()
+            },
+        ];
+        let luma = |h: [f32; 3]| 0.299 * h[0] + 0.587 * h[1] + 0.114 * h[2];
+        let dim = haze_color(&ramp([40, 50, 30, 255]), &terrains, &[0.0, 1.0], 1.0);
+        let flare = haze_color(&ramp([250, 250, 250, 255]), &terrains, &[0.0, 1.0], 1.0);
+        assert!(
+            luma(flare) < 0.065 && luma(flare) >= luma(dim),
+            "{flare:?} {dim:?}"
+        );
     }
 }
