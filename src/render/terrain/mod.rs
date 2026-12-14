@@ -1,4 +1,4 @@
-mod material;
+pub(crate) mod material;
 #[allow(dead_code)]
 mod pipeline;
 
