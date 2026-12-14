@@ -52,20 +52,22 @@ fn vertex(
 @fragment
 fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     let visibility = fetch_shadow_visibility(in.plane_pos);
-    // Box faces: the top is flat at `col_top`; the camera-facing sides lie
-    // on the cell border (offset 0 or 1 from the cell) and drop below it.
+    // Box faces: the top is flat at `col_top`; anything below it is a side
+    // face of this column, on whichever cell border (x or y) the fragment
+    // is nearer to, and `h_diff` is the step down to the neighbour there.
     let depth = in.col_top - in.world_pos.z;
-    let off = in.world_pos.xy - floor(in.plane_pos.xy);
-    let on_x = off.x < 0.01 || off.x > 0.99;
-    let on_y = off.y < 0.01 || off.y > 0.99;
     var terrain_color: vec4<f32>;
-    if (depth > 0.5 && (on_x || on_y)) {
-        // Prefer the face the fragment sits on; at an edge the x face wins.
+    if (depth > 0.5) {
+        let cell = floor(in.plane_pos.xy);
+        let off = in.world_pos.xy - cell;
+        let edge = min(off, vec2<f32>(1.0) - off);
         let out_dir = select(
             vec2<f32>(0.0, select(-1.0, 1.0, off.y > 0.5)),
             vec2<f32>(select(-1.0, 1.0, off.x > 0.5), 0.0),
-            on_x);
-        terrain_color = evaluate_color_wall(in.ty, in.world_pos, visibility, out_dir, depth);
+            edge.x <= edge.y);
+        let nb = get_surface(cell + out_dir);
+        terrain_color = evaluate_color_wall(
+            in.ty, in.world_pos, visibility, out_dir, depth, in.col_top - nb.high_alt);
     } else {
         terrain_color = evaluate_color(in.ty, in.world_pos, visibility);
     }
