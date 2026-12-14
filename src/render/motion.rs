@@ -107,6 +107,15 @@ impl PoseTrack {
         }
     }
 
+    /// Follow `pose` directly: no blending until the next quantum. For a
+    /// held car (train ride, pad lock) that something other than physics
+    /// moves every frame.
+    pub fn hold_at(&mut self, pose: Transform) {
+        self.prev = Some(pose);
+        self.curr = Some(pose);
+        self.drawn = Some(pose);
+    }
+
     /// Blend from the previous pose to the current one by `alpha`, the
     /// fraction of the next quantum already elapsed (`carry / quant`).
     pub fn blend(&mut self, alpha: f32, period: (f32, f32)) -> Transform {
@@ -358,6 +367,18 @@ mod tests {
         let mean = tail.iter().sum::<f32>() / tail.len() as f32;
         let var = tail.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / tail.len() as f32;
         assert!(var < 1e-6, "variance {var}, deltas {tail:?}");
+    }
+
+    #[test]
+    fn hold_at_draws_the_pose_with_no_lag() {
+        let mut t = PoseTrack::default();
+        let p = (4096.0, 16384.0);
+        t.record(at(10.0), true, p);
+        t.record(at(20.0), true, p);
+        t.hold_at(at(25.0));
+        for alpha in [0.0, 0.5, 1.0] {
+            assert!((t.blend(alpha, p).disp.x - 25.0).abs() < 1e-4);
+        }
     }
 
     #[test]

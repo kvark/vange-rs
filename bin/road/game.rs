@@ -368,6 +368,13 @@ struct MotionState {
     stats: MotionStats,
 }
 
+impl MotionState {
+    /// A peer left: drop its wheel animation.
+    fn forget_remote(&mut self, id: PlayerId) {
+        self.remote_wheels.remove(&id);
+    }
+}
+
 impl Default for MotionState {
     fn default() -> Self {
         Self {
@@ -2033,8 +2040,7 @@ impl Game {
                 // ride moves the car every frame, not on quantum
                 // boundaries. Follow it directly instead of blending
                 // across quanta that did not step it.
-                m.local.record(*transform, true, period);
-                m.local.record(*transform, true, period);
+                m.local.hold_at(*transform);
             } else if quanta > 0 {
                 if let Some(before) = before {
                     m.local.record(before, false, period);
@@ -3577,7 +3583,11 @@ impl Game {
                     NetEvent::PlayerLeft { player_id } => {
                         log::info!("Remote player {} left", player_id);
                         self.remote_agents.remove(&player_id);
-                        self.motion.remote_wheels.remove(&player_id);
+                        self.motion.forget_remote(player_id);
+                        log::debug!(
+                            "remote wheel animations after the leave: {}",
+                            self.motion.remote_wheels.len()
+                        );
                     }
                     NetEvent::WorldState {
                         tick,
@@ -4807,8 +4817,22 @@ impl Application for Game {
 
 #[cfg(test)]
 mod tests {
-    use super::{AutoDrive, AutoStep, SERVER_TICK_SECS, shot_lateness};
+    use super::{AutoDrive, AutoStep, MotionState, SERVER_TICK_SECS, shot_lateness};
     use glam::Vec3;
+
+    #[test]
+    fn a_peer_leaving_drops_its_wheel_animation() {
+        let mut m = MotionState::default();
+        m.remote_wheels.insert(1, Default::default());
+        m.remote_wheels.insert(2, Default::default());
+        m.forget_remote(1);
+        assert_eq!(m.remote_wheels.len(), 1);
+        assert!(m.remote_wheels.contains_key(&2));
+        // Leaving twice, or a peer that never had one, is harmless.
+        m.forget_remote(1);
+        m.forget_remote(9);
+        assert_eq!(m.remote_wheels.len(), 1);
+    }
 
     #[test]
     fn shots_from_an_escave_visit_are_late() {
