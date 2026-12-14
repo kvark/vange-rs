@@ -207,17 +207,15 @@ fn color_fs(in: Varyings, @builtin(front_facing) is_front: bool) -> @location(0)
 
     // Body detail, procedural and in RGB: the 1998 sprites read as worn
     // painted metal, not one flat ramp. A grime gradient darkens the lower
-    // hull (and the underside the sun never reaches), and a low-frequency
-    // mottle in the model frame breaks up the large panels.
+    // hull (and the underside the sun never reaches). A paint mottle was
+    // tried and dropped: it did not read at chase-camera distance.
     if (is_body) {
         let h = clamp(in.model_pos.z / 96.0 * 0.5 + 0.5, 0.0, 1.0);
         let grime = mix(0.62, 1.0, smoothstep(0.15, 0.75, h));
-        let m = in.model_pos * 0.09;
-        let mottle = 0.5 + 0.25 * (sin(m.x * 1.7 + sin(m.y * 1.3)) + sin(m.y * 2.1 + m.z * 1.1));
         // The 1998 paint is slightly less than fully saturated, so a
         // small 6% pull toward luminance, not the earlier 25%.
         let luma = dot(color, vec3<f32>(0.299, 0.587, 0.114));
-        color = mix(color, vec3<f32>(luma), 0.06) * grime * mix(0.86, 1.04, mottle);
+        color = mix(color, vec3<f32>(luma), 0.06) * grime;
     }
 
     let view = normalize(u_Globals.camera_pos.xyz - in.position);
