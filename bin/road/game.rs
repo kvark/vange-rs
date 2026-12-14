@@ -59,7 +59,13 @@ fn debug_camera() -> Option<(Vec3, glam::Quat)> {
 /// Debug only.
 fn palette_phase() -> Option<f32> {
     static PHASE: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
-    *PHASE.get_or_init(|| std::env::var("VANGE_PALETTE_PHASE").ok()?.trim().parse().ok())
+    *PHASE.get_or_init(|| {
+        std::env::var("VANGE_PALETTE_PHASE")
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+    })
 }
 
 fn parse_debug_camera() -> Option<(Vec3, glam::Quat)> {
@@ -4644,13 +4650,31 @@ impl Application for Game {
         self.batcher.clear();
         {
             let eye = self.cam.loc;
+            // The pool follows the car nearest the eye, at the pose it is
+            // drawn at: the interpolated render pose for our own car and
+            // the snapshot-blended one for remote players.
             let mut best = (f32::MAX, eye, Vec3::ZERO);
-            for agent in self.agents.iter() {
-                let p = self.level.display_pos(agent.position(), eye);
+            let poses = self
+                .agents
+                .iter()
+                .map(|agent| {
+                    let Physics::Cpu { ref transform, .. } = agent.physics;
+                    match agent.spirit {
+                        Spirit::Player => self.local_render_pose(self.sync.drawn(transform)),
+                        _ => *transform,
+                    }
+                })
+                .chain(
+                    self.remote_agents
+                        .values()
+                        .filter(|r| !r.net.in_escave)
+                        .map(|r| r.net.render_transform),
+                );
+            for t in poses {
+                let p = self.level.display_pos(t.disp, eye);
                 let d = (p - eye).length_squared();
                 if d < best.0 {
-                    let Physics::Cpu { ref transform, .. } = agent.physics;
-                    best = (d, p, transform.rot * Vec3::Y);
+                    best = (d, p, t.rot * Vec3::Y);
                 }
             }
             if let Some(light) = debug_cycle_light() {
@@ -4663,18 +4687,18 @@ impl Application for Game {
             let dark = (1.0 - self.render.light_modulation()).clamp(0.0, 1.0);
             let ahead = Vec3::new(best.2.x, best.2.y, 0.0).normalize_or_zero();
             let pool_pos = best.1 + ahead * (45.0 * dark) + Vec3::Z * (25.0 * dark);
-            let pool_gain = 1.0 + 3.0 * dark;
+            // The night extra is added warm light on the terrain, not a gain
+            // on its (green) albedo, and it leaves the car body alone.
+            self.render.set_local_light_boost(3.0 * dark);
             let pool_radius = 420.0 * (1.0 - 0.55 * dark);
             // Optional look-dev override: VANGE_DEBUG_LOCAL_LIGHT=x,y,z,radius,r,g,b
             // so a colored point light can be captured without a code edit.
             if let Some((pos, radius, color)) = debug_local_light() {
                 self.render.set_local_light(pos, radius, color);
+                self.render.set_local_light_boost(0.0);
             } else {
-                self.render.set_local_light(
-                    pool_pos,
-                    pool_radius,
-                    [1.0, 0.85, 0.55].map(|c| c * pool_gain),
-                );
+                self.render
+                    .set_local_light(pool_pos, pool_radius, [1.0, 0.85, 0.55]);
             }
             if let Some(player) = self.agents.iter().find(|a| a.spirit == Spirit::Player) {
                 let p = self.level.display_pos(player.position(), eye);
