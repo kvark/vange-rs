@@ -37,6 +37,43 @@ pub fn pick_surface_format(formats: &[wgpu::TextureFormat]) -> wgpu::TextureForm
         .unwrap_or(wgpu::TextureFormat::Bgra8UnormSrgb)
 }
 
+/// Distance haze colour, linear RGB, from a palette of sRGB entries:
+/// the mean of the entries that are neither near black nor near white
+/// (unused slots and highlights), scaled by the cycle light.
+pub fn palette_haze(palette: &[[u8; 4]], light_scale: f32) -> [f32; 3] {
+    let mut sum = [0.0f32; 3];
+    let mut count = 0.0;
+    for c in palette {
+        let luma = (0.299 * c[0] as f32 + 0.587 * c[1] as f32 + 0.114 * c[2] as f32) / 255.0;
+        if !(0.08..=0.9).contains(&luma) {
+            continue;
+        }
+        for k in 0..3 {
+            sum[k] += c[k] as f32 / 255.0;
+        }
+        count += 1.0;
+    }
+    if count == 0.0 {
+        return [0.1, 0.2, 0.3];
+    }
+    let scale = light_scale.clamp(0.0, 1.0);
+    sum.map(|v| {
+        let srgb = v / count * scale;
+        if srgb <= 0.04045 {
+            srgb / 12.92
+        } else {
+            ((srgb + 0.055) / 1.055).powf(2.4)
+        }
+    })
+}
+
+/// Where the haze starts and where it is full: the far half of the view
+/// distance, or the last `fog.depth` units if that band is wider.
+pub fn fog_range(cam: &crate::space::Camera, fog: &settings::Fog) -> (f32, f32) {
+    let far = cam.depth_range().end;
+    ((far - fog.depth).min(far * 0.5), far)
+}
+
 #[cfg(test)]
 mod format_tests {
     use super::{Palette, pick_surface_format};
@@ -843,6 +880,13 @@ impl Render {
                 global::Constants::new(cam, &lit, self.shadow.as_ref().map(|shadow| &shadow.cam))
                     .with_target_srgb(self.object.color_format.is_srgb());
             constants = constants.with_light_scale(self.light_modulation);
+            // The haze takes the world's own colours: the mean of the
+            // current (cycled) palette, dimmed by the cycle light, as plain
+            // RGB. It also clears the background, so the horizon is the
+            // haze rather than a flat unrelated colour.
+            self.fog_config.color = palette_haze(&level.palette, self.light_modulation);
+            let (fog_near, fog_far) = fog_range(cam, &self.fog_config);
+            constants = constants.with_fog(self.fog_config.color, fog_near, fog_far);
             if let Some((pos, radius, color)) = self.local_light {
                 constants = constants.with_local_light(pos, radius, color);
             }

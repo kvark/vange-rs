@@ -15,6 +15,10 @@ pub struct Constants {
     local_light_pos: [f32; 4],
     local_light_color: [f32; 4],
     focus_pos: [f32; 4],
+    /// Haze colour in linear RGB; `w` unused.
+    fog_color: [f32; 4],
+    /// X = distance where the haze starts, Y = where it is full.
+    fog_params: [f32; 4],
 }
 unsafe impl Pod for Constants {}
 unsafe impl Zeroable for Constants {}
@@ -38,6 +42,8 @@ impl Constants {
             local_light_pos: [0.0; 4],
             local_light_color: [0.0; 4],
             focus_pos: [0.0; 4],
+            fog_color: [0.0; 4],
+            fog_params: [1.0e7, 1.0e7, 0.0, 0.0],
         }
     }
 
@@ -62,6 +68,13 @@ impl Constants {
     pub fn with_local_light(mut self, pos: glam::Vec3, radius: f32, color: [f32; 3]) -> Self {
         self.local_light_pos = [pos.x, pos.y, pos.z, radius];
         self.local_light_color = [color[0], color[1], color[2], 1.0];
+        self
+    }
+
+    /// Distance haze for objects, matching the terrain's.
+    pub fn with_fog(mut self, color: [f32; 3], near: f32, far: f32) -> Self {
+        self.fog_color = [color[0], color[1], color[2], 1.0];
+        self.fog_params = [near, far, 0.0, 0.0];
         self
     }
 

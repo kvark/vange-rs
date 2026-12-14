@@ -2552,7 +2552,6 @@ impl Context {
             // constants update — shadow + main passes read the same
             // uniform_buf, so the in-encoder copy ordering matters.
             // See the TODO above re: switching to write_buffer.
-            let depth_range = cam.depth_range();
             let staging = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("temp-constants"),
                 contents: bytemuck::bytes_of(&Constants {
@@ -2571,7 +2570,10 @@ impl Context {
                     ],
                     fog_color: fog.color,
                     pad: 1.0,
-                    fog_params: [depth_range.end - fog.depth, depth_range.end, 0.0, 0.0],
+                    fog_params: {
+                        let (near, far) = super::fog_range(cam, fog);
+                        [near, far, 0.0, 0.0]
+                    },
                     lighting_flags: [
                         self.color_format.is_srgb() as u32,
                         self.smooth_normals as u32,

@@ -244,5 +244,12 @@ fn color_fs(in: Varyings, @builtin(front_facing) is_front: bool) -> @location(0)
     if (target_srgb) {
         color = srgb_to_linear(color);
     }
+    // Distance haze, the same as the terrain's, so a far vehicle fades
+    // with the ground under it. The haze colour is linear; on a Unorm
+    // target the colour here is still encoded.
+    let fog_distance = length(in.position.xy - u_Globals.camera_pos.xy);
+    let fog_amount = smoothstep(u_Globals.fog_params.x, u_Globals.fog_params.y, fog_distance);
+    let fog_color = select(linear_to_srgb(u_Globals.fog_color.rgb), u_Globals.fog_color.rgb, target_srgb);
+    color = mix(color, fog_color, fog_amount);
     return vec4<f32>(color, 1.0);
 }

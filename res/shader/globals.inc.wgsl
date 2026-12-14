@@ -11,6 +11,10 @@ struct Globals {
     /// Vehicle we keep visible through intervening terrain. `xyz` is the
     /// body, `w` is its radius; 0 disables the hole.
     focus_pos: vec4<f32>,
+    /// Distance haze, linear RGB.
+    fog_color: vec4<f32>,
+    /// X = haze start distance, Y = full haze.
+    fog_params: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u_Globals: Globals;
