@@ -225,23 +225,11 @@ impl System {
             let fade = ((t - 0.4) / 0.6).clamp(0.0, 1.0);
             let color = mix_packed(p.color, p.fade_to, fade);
             if p.kind == Kind::Dust {
-                // A puff: a star that spreads as it settles, big enough to
-                // read at full frame.
+                // A puff: a soft round splat that grows as it settles. The
+                // centre sits up by part of the radius so the billboard does
+                // not cut into the ground.
                 let r = DUST_TICK * (2.5 + 3.5 * t);
-                for d in [
-                    Vec3::X,
-                    Vec3::Y,
-                    Vec3::new(0.7, 0.7, 0.0),
-                    Vec3::new(0.7, -0.7, 0.0),
-                    Vec3::new(0.92, 0.38, 0.0),
-                    Vec3::new(0.38, 0.92, 0.0),
-                    Vec3::new(0.92, -0.38, 0.0),
-                    Vec3::new(0.38, -0.92, 0.0),
-                ] {
-                    let a = p.pos - d * r * 0.5;
-                    let b = p.pos + d * r * 0.5 + Vec3::Z * r * 0.3;
-                    lines.add([a.x, a.y, a.z], [b.x, b.y, b.z], color);
-                }
+                lines.add_splat([p.pos.x, p.pos.y, p.pos.z + r * 0.35], r, color);
             } else {
                 lines.add(from, [from[0], from[1], from[2] + SMOKE_TICK], color);
             }
@@ -299,7 +287,13 @@ pub fn dust_colors(level: &Level, terrain: u8) -> (u32, u32) {
     // ground tone toward ochre left it khaki and green-dominant on grass.
     const TAN: [f32; 3] = [0.82, 0.68, 0.53];
     let light = [0, 1, 2].map(|k| TAN[k] * 0.9 + ground[k] * 0.1);
-    (pack_linear(light), pack_linear(ground))
+    // Alpha: the puff starts translucent and fades out as it settles into
+    // the ground tone (the splat shader blends on it).
+    const PUFF_ALPHA: u32 = 0x98;
+    (
+        (pack_linear(light) & 0x00FF_FFFF) | (PUFF_ALPHA << 24),
+        pack_linear(ground) & 0x00FF_FFFF,
+    )
 }
 
 fn pack_linear(srgb: [f32; 3]) -> u32 {
@@ -407,6 +401,18 @@ mod tests {
             sys.emit_explosion(Vec3::new(10.0, 10.0, 80.0));
         }
         assert_eq!(sys.particles().len(), MAX_PARTICLES);
+    }
+
+    #[test]
+    fn dust_draws_soft_splats_not_lines() {
+        let mut sys = System::new();
+        sys.emit_dust(Vec3::new(10.0, 10.0, 80.0), 4.0);
+        let n = sys.particles().len();
+        assert!(n > 0);
+        let mut lines = LineBuffer::new();
+        sys.draw(&mut lines);
+        assert_eq!(lines.len(), 0, "no 1 px line stars");
+        assert_eq!(lines.splat_len(), 6 * n);
     }
 
     #[test]
