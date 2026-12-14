@@ -8,6 +8,7 @@ use vangers::{
     render::{
         Batcher, GraphicsContext, Render, ScreenTargets,
         debug::LineBuffer,
+        global::{MAP_LIGHTS, MapLight},
         object::{BodyColor, Instance},
     },
     space, weapon,
@@ -26,6 +27,9 @@ fn body_mark(color: BodyColor) -> egui::Color32 {
         BodyColor::Dummy => egui::Color32::from_rgb(220, 220, 220),
     }
 }
+
+/// How long an explosion's flash light lasts, in seconds.
+const FLASH_LIFE: f32 = 1.2;
 
 /// Parse `VANGE_DEBUG_LOCAL_LIGHT=x,y,z,radius,r,g,b` for look-dev shots.
 fn debug_local_light() -> Option<(Vec3, f32, [f32; 3])> {
@@ -59,7 +63,13 @@ fn debug_camera() -> Option<(Vec3, glam::Quat)> {
 /// Debug only.
 fn palette_phase() -> Option<f32> {
     static PHASE: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
-    *PHASE.get_or_init(|| std::env::var("VANGE_PALETTE_PHASE").ok()?.trim().parse().ok())
+    *PHASE.get_or_init(|| {
+        std::env::var("VANGE_PALETTE_PHASE")
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+    })
 }
 
 fn parse_debug_camera() -> Option<(Vec3, glam::Quat)> {
@@ -811,6 +821,10 @@ pub struct Game {
     cycle: Option<level::cycle::Bunch>,
     /// Time carried over towards the next cycle quant.
     cycle_time: f32,
+    /// Render clock for the map lights' pulse, and the explosion flashes
+    /// (`LIGHT_TYPE::STATIONARY`) still fading: position and age in seconds.
+    map_light_clock: f32,
+    flashes: Vec<(Vec3, f32)>,
     /// How deep a tread the wheels cut into the ground.
     terraform: level::terraform::Config,
     /// Scratch buffer for the rectangles this frame's tracks touched.
@@ -1324,6 +1338,8 @@ impl Game {
             flood,
             cycle,
             cycle_time: 0.0,
+            map_light_clock: 0.0,
+            flashes: Vec::new(),
             terraform: level::terraform::Config::default(),
             track_regions: Vec::new(),
             agents,
@@ -2664,6 +2680,65 @@ impl Game {
 
     /// Outdoor spiral station: `KEY_UPDATE` pads in `snstable.vlc` (KranX
     /// `VangerUnit::TouchSensor`). Fills the spiral without entering an escave.
+    /// The original's dynamic map lights near the eye, nearest first
+    /// (KranX `particle/light.cpp`, energy 63 = full): a pulsing ring over
+    /// every spiral station (`GLORY_PLACE_RADIUS` 40, energy 32,
+    /// `DYNAMIC | TOR`), a faint locator ring over the world's escave pads
+    /// (radius 63, energy 12), a flash where a car blew up (`STATIONARY`,
+    /// energy 32) and, at night, a pool under nearby remote cars.
+    fn map_lights(&self, eye: Vec3, dark: f32) -> Vec<MapLight> {
+        const REACH: f32 = 1200.0;
+        // `DYNAMIC` energy swings up and down every 10 quants (0.5 s).
+        let pulse = 0.85 + 0.15 * (self.map_light_clock * std::f32::consts::TAU * 2.0).sin();
+        let mut lights = Vec::new();
+        let mut put = |at: Vec3, radius: f32, energy: f32, color: [f32; 3], ring: bool| {
+            let pos = self.level.display_pos(at, eye);
+            let d = (pos - eye).truncate().length();
+            if d < REACH && energy > 0.0 {
+                let color = color.map(|c| c * energy / 63.0);
+                lights.push((
+                    d,
+                    MapLight {
+                        pos,
+                        radius,
+                        color,
+                        ring,
+                    },
+                ));
+            }
+        };
+        for s in self.moving.triggers.sensors.iter() {
+            if s.kind == level::vlc::sensor_kind::KEY_UPDATE {
+                let at = Vec3::new(s.pos.0 as f32, s.pos.1 as f32, s.z_range.0 as f32);
+                put(at, s.radius.max(40) as f32, 32.0 * pulse, [1.0; 3], true);
+            }
+        }
+        for e in self
+            .db
+            .escaves
+            .iter()
+            .filter(|e| e.world.eq_ignore_ascii_case(&self.world))
+        {
+            let (x, y) = e.coordinates;
+            let at = Vec3::new(x as f32, y as f32, self.level.get_low_fast((x, y)));
+            put(at, 63.0, 12.0, [1.0; 3], true);
+        }
+        for &(at, age) in self.flashes.iter() {
+            // Ramps up over `LIGHT_FIRST_TIME`, then drains.
+            let energy = 32.0 * (age / 0.15).min(1.0) * (1.0 - age / FLASH_LIFE).max(0.0);
+            put(at + Vec3::Z * 30.0, 90.0, energy, [1.0, 0.8, 0.5], false);
+        }
+        for r in self.remote_agents.values().filter(|r| !r.net.in_escave) {
+            let at = r.net.render_transform.disp + Vec3::Z * 25.0;
+            put(at, 260.0, 63.0 * dark, [1.0, 0.85, 0.55], false);
+        }
+        lights.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if std::env::var_os("VANGE_TRACE_MAP_LIGHTS").is_some() {
+            log::info!("map lights near {eye:?}: {lights:?}");
+        }
+        lights.into_iter().map(|l| l.1).take(MAP_LIGHTS).collect()
+    }
+
     fn try_charge_spiral_station(&mut self) {
         if !self.screen.is_world() {
             return;
@@ -3062,6 +3137,7 @@ impl Game {
             position,
         );
         self.life.particles.emit_explosion(died.at);
+        self.flashes.push((died.at, 0.0));
         if died.mine {
             self.wrecked = Some(0.0);
         }
@@ -4146,6 +4222,11 @@ impl Application for Game {
         }
 
         self.step_cycle(delta);
+        self.map_light_clock += delta;
+        for f in self.flashes.iter_mut() {
+            f.1 += delta;
+        }
+        self.flashes.retain(|f| f.1 < FLASH_LIFE);
         if !self.cycle.as_ref().is_some_and(|b| b.is_fading()) {
             let range = match palette_phase() {
                 Some(turns) => self.palette.pin_phase(&mut self.level, turns),
@@ -4676,6 +4757,8 @@ impl Application for Game {
                     [1.0, 0.85, 0.55].map(|c| c * pool_gain),
                 );
             }
+            let lights = self.map_lights(eye, dark);
+            self.render.set_map_lights(lights);
             if let Some(player) = self.agents.iter().find(|a| a.spirit == Spirit::Player) {
                 let p = self.level.display_pos(player.position(), eye);
                 let r = (player.phys_data.bbox.radius * player.car.scale).max(8.0);

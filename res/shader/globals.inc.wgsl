@@ -15,6 +15,8 @@ struct Globals {
     fog_color: vec4<f32>,
     /// X = haze start distance, Y = full haze.
     fog_params: vec4<f32>,
+    /// Map lights, pairs of (xyz, radius) and (rgb, ring), see `MapLight`.
+    map_lights: array<vec4<f32>, 12>,
 };
 
 @group(0) @binding(0) var<uniform> u_Globals: Globals;
@@ -88,6 +90,32 @@ fn focus_opacity(pos: vec3<f32>, frag_xy: vec2<f32>) -> f32 {
 /// Back-compat alias used by older call sites; no dither (prefer focus_opacity).
 fn focus_visibility(pos: vec3<f32>) -> f32 {
     return focus_cover(pos);
+}
+
+// The original's dynamic map lights (`particle/light.cpp`): they raise the
+// terrain's shade under them, so the result scales the albedo. A ring lights
+// a band around its radius on the ground (`LIGHT_TYPE::TOR`).
+fn map_light(pos: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
+    var sum = vec3<f32>(0.0);
+    for (var i = 0u; i < 6u; i++) {
+        let p = u_Globals.map_lights[2u * i];
+        let c = u_Globals.map_lights[2u * i + 1u];
+        if (p.w <= 0.0) {
+            continue;
+        }
+        var f = 0.0;
+        if (c.w > 0.5) {
+            let t = (length(pos.xy - p.xy) - p.w) / max(p.w * 0.2, 4.0);
+            f = exp(-t * t);
+        } else {
+            let to_l = p.xyz - pos;
+            let dist = length(to_l);
+            let a = clamp(1.0 - dist / p.w, 0.0, 1.0);
+            f = a * a * max(0.0, dot(normal, to_l / max(dist, 0.001)));
+        }
+        sum += c.rgb * f;
+    }
+    return sum;
 }
 
 fn closest_local_light(pos: vec3<f32>, normal: vec3<f32>) -> f32 {

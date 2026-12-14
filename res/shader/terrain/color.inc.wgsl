@@ -109,6 +109,7 @@ fn shade_rgb(ty: u32, pos: vec3<f32>, slope: vec2<f32>, shadow_visibility: f32) 
     // A colored sun tints only the added energy, in linear RGB.
     var color = dark + (base - dark) * u_Globals.light_color.xyz;
     color += albedo * closest_local_light(pos, n) * u_Globals.local_light_color.xyz;
+    color += albedo * map_light(pos, n);
     return vec4<f32>(color, 1.0);
 }
 
