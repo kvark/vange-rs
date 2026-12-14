@@ -1868,8 +1868,11 @@ impl Context {
                     &[
                         // Bit 0 = shift in X away from the camera
                         // Bits 1=Y and 2=Z in the same way
+                        // Bit 3 marks the Y-facing side's bottom corners,
+                        // which the shader may slide into a ramp
+                        // independently of the X-facing side's.
                         // lower half
-                        0, 1, 3, 3, 2, 0, 0, 2, 6, 6, 4, 0, 0, 4, 5, 5, 1, 0,
+                        0, 1, 3, 3, 2, 0, 0, 2, 6, 6, 4, 0, 0, 0xC, 0xD, 0xD, 1, 0,
                         // higher half
                         0x10, 0x11, 0x13, 0x13, 0x12, 0x10, 0x10, 0x12, 0x16, 0x16, 0x14, 0x10,
                         0x10, 0x14, 0x15, 0x15, 0x11, 0x10,
