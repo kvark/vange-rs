@@ -378,13 +378,23 @@ mod tests {
         let before = t.blend(0.5, p).disp.x;
         let shift = Vec3::new(-4096.0, 0.0, 0.0);
         t.shift(shift);
+        // A blended pose is wrapped into the level, so a whole-tile shift
+        // leaves it where it was, and the shifted physics pose that follows
+        // is no jump: the blend does not snap to it.
         let after = t.blend(0.5, p).disp.x;
-        assert!((after - (before - 4096.0)).abs() < 1e-3, "{before} {after}");
+        assert!((after - before).abs() < 1e-3, "{before} {after}");
+        t.record(at(20.0 - 4096.0), false, p);
+        assert!((t.blend(0.5, p).disp.x - before).abs() < 1e-3);
         let mut d = CameraDamper::default();
         d.apply(Vec3::new(5.0, 0.0, 0.0), Quat::IDENTITY, 1.0 / 60.0, 10.0);
         d.shift(shift);
         // Following a target moved by the same shift does not snap or lag.
-        let (l, _) = d.apply(Vec3::new(5.0, 0.0, 0.0) + shift, Quat::IDENTITY, 1.0 / 60.0, 10.0);
+        let (l, _) = d.apply(
+            Vec3::new(5.0, 0.0, 0.0) + shift,
+            Quat::IDENTITY,
+            1.0 / 60.0,
+            10.0,
+        );
         assert!((l.x - (5.0 - 4096.0)).abs() < 1e-3, "{l:?}");
         let mut w = WheelAnim::default();
         let wheels = [([0.0; 3], 4.0)];
@@ -392,9 +402,10 @@ mod tests {
             disp: Vec3::new(0.0, y, 0.0),
             ..at(0.0)
         };
-        w.update(1.0 / 60.0, &along(10.0), p, 0.0, &wheels, &[None]);
+        w.update(1.0 / 60.0, &along(16383.0), p, 0.0, &wheels, &[None]);
+        // The car crosses the seam and the rebase shifts the stored position.
         w.shift(Vec3::new(0.0, -16384.0, 0.0));
-        w.update(1.0 / 60.0, &along(11.0 - 16384.0), p, 0.0, &wheels, &[None]);
+        w.update(1.0 / 60.0, &along(1.0), p, 0.0, &wheels, &[None]);
         assert!(w.spin[0] > 0.0, "spin lost across the shift: {}", w.spin[0]);
     }
 
@@ -406,9 +417,14 @@ mod tests {
         let (_, r) = d.apply(Vec3::ZERO, turned, 1.0 / 60.0, 10.0);
         assert!(r.dot(turned).abs() > 0.9999, "did not snap: {r:?}");
         // A small turn is still eased.
+        let mut d = CameraDamper::default();
+        d.apply(Vec3::ZERO, Quat::IDENTITY, 1.0 / 60.0, 10.0);
         let small = Quat::from_rotation_z(0.1);
         let (_, r) = d.apply(Vec3::ZERO, small, 1.0 / 60.0, 10.0);
-        assert!(r.dot(small).abs() < 0.9999, "snapped on a small turn: {r:?}");
+        assert!(
+            r.dot(small).abs() < 0.9999,
+            "snapped on a small turn: {r:?}"
+        );
     }
 
     #[test]
