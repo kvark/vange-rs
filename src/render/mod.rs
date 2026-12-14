@@ -528,6 +528,7 @@ pub struct Render {
     /// Closest local point light, for forward shading.
     local_light: Option<(glam::Vec3, f32, [f32; 3])>,
     map_lights: Vec<global::MapLight>,
+    local_light_boost: f32,
     /// Vehicle to keep visible through intervening terrain. `None` disables the hole.
     focus: Option<(glam::Vec3, f32)>,
     pub fog_config: settings::Fog,
@@ -553,6 +554,12 @@ impl Render {
     /// The map lights to draw this frame, nearest first; extras are dropped.
     pub fn set_map_lights(&mut self, lights: Vec<global::MapLight>) {
         self.map_lights = lights;
+    }
+
+    /// Extra warm light the terrain under the local light gets on top of
+    /// its albedo-lit share, 0 by day. Objects are not boosted.
+    pub fn set_local_light_boost(&mut self, boost: f32) {
+        self.local_light_boost = boost;
     }
 
     pub fn set_local_light(&mut self, pos: glam::Vec3, radius: f32, color: [f32; 3]) {
@@ -760,6 +767,7 @@ impl Render {
             light_modulation: 1.0,
             local_light: None,
             map_lights: Vec::new(),
+            local_light_boost: 0.0,
             focus: None,
             fog_config: settings.fog,
             haze_coverage: None,
@@ -889,7 +897,7 @@ impl Render {
             constants = constants.with_fog(self.fog_config.color, fog_near, fog_far);
             constants = constants.with_map_lights(&self.map_lights);
             if let Some((pos, radius, color)) = self.local_light {
-                constants = constants.with_local_light(pos, radius, color);
+                constants = constants.with_local_light(pos, radius, color, self.local_light_boost);
             }
             if self.terrain.after_vehicles()
                 && let Some((pos, radius)) = self.focus

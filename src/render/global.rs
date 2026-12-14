@@ -92,9 +92,17 @@ impl Constants {
         self
     }
 
-    pub fn with_local_light(mut self, pos: glam::Vec3, radius: f32, color: [f32; 3]) -> Self {
+    /// `boost` is extra light the terrain gets as added warm light rather than
+    /// through its albedo (the night pool); objects ignore it.
+    pub fn with_local_light(
+        mut self,
+        pos: glam::Vec3,
+        radius: f32,
+        color: [f32; 3],
+        boost: f32,
+    ) -> Self {
         self.local_light_pos = [pos.x, pos.y, pos.z, radius];
-        self.local_light_color = [color[0], color[1], color[2], 1.0];
+        self.local_light_color = [color[0], color[1], color[2], boost];
         self
     }
 

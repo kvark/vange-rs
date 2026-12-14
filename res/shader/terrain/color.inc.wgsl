@@ -96,6 +96,9 @@ fn surface_normal(ty: u32, slope: vec2<f32>) -> vec3<f32> {
     return n / max(length(n), 1e-5);
 }
 
+// Linear light the night pool adds per unit of boost at its centre.
+const c_PoolWarmth: f32 = 0.18;
+
 fn shade_rgb(ty: u32, pos: vec3<f32>, slope: vec2<f32>, shadow_visibility: f32) -> vec4<f32> {
     let t = shade_term(ty, pos, slope, shadow_visibility);
     let ty_i = i32(ty);
@@ -108,7 +111,11 @@ fn shade_rgb(ty: u32, pos: vec3<f32>, slope: vec2<f32>, shadow_visibility: f32) 
     // White sun: dark + (base - dark) = base, matching the 1998 lerp.
     // A colored sun tints only the added energy, in linear RGB.
     var color = dark + (base - dark) * u_Globals.light_color.xyz;
-    color += albedo * closest_local_light(pos, n) * u_Globals.local_light_color.xyz;
+    let local = closest_local_light(pos, n);
+    color += albedo * local * u_Globals.local_light_color.xyz;
+    // Night pool: warm light added as is, not through the albedo, so grass
+    // under it reads lamp-lit rather than vivid green. 0 by day.
+    color += local * u_Globals.local_light_color.w * c_PoolWarmth * u_Globals.local_light_color.xyz;
     color += albedo * map_light(pos, n);
     return vec4<f32>(color, 1.0);
 }

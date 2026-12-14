@@ -23,7 +23,11 @@ const BURST_LIFE: i32 = 12;
 /// A car blowing up: fire flung out, then a cloud of smoke.
 const EXPLOSION_LIFE: i32 = 16;
 
-const DUST_COUNT: usize = 4;
+const DUST_COUNT: usize = 6;
+/// Upper bound on live particles, so a long drive or a pile-up of
+/// explosions cannot grow the pool (and the line buffer) without limit. A
+/// push at the cap is dropped.
+pub const MAX_PARTICLES: usize = 2048;
 const SMOKE_COUNT: usize = 2;
 const BURST_COUNT: usize = 16;
 const EXPLOSION_COUNT: usize = 48;
@@ -216,20 +220,16 @@ impl System {
         for p in self.particles.iter() {
             let from = [p.pos.x, p.pos.y, p.pos.z];
             let t = p.age as f32 / p.life.max(1) as f32;
-            let color = mix_packed(p.color, p.fade_to, t);
+            // Dust holds its tan for the first part of its life, then
+            // settles into the ground tone.
+            let fade = ((t - 0.4) / 0.6).clamp(0.0, 1.0);
+            let color = mix_packed(p.color, p.fade_to, fade);
             if p.kind == Kind::Dust {
-                // A puff: a small star that spreads as it settles.
-                let r = DUST_TICK * (1.5 + 2.0 * t);
-                for d in [
-                    Vec3::X,
-                    Vec3::Y,
-                    Vec3::new(0.7, 0.7, 0.0),
-                    Vec3::new(0.7, -0.7, 0.0),
-                ] {
-                    let a = p.pos - d * r * 0.5;
-                    let b = p.pos + d * r * 0.5 + Vec3::Z * r * 0.3;
-                    lines.add([a.x, a.y, a.z], [b.x, b.y, b.z], color);
-                }
+                // A puff: a soft round splat that grows as it settles. The
+                // centre sits up by part of the radius so the billboard does
+                // not cut into the ground.
+                let r = DUST_TICK * (2.5 + 3.5 * t);
+                lines.add_splat([p.pos.x, p.pos.y, p.pos.z + r * 0.35], r, color);
             } else {
                 lines.add(from, [from[0], from[1], from[2] + SMOKE_TICK], color);
             }
@@ -237,6 +237,9 @@ impl System {
     }
 
     fn push(&mut self, pos: Vec3, vel: Vec3, color: u32, life: i32, kind: Kind) {
+        if self.particles.len() >= MAX_PARTICLES {
+            return;
+        }
         self.particles.push(Particle {
             pos,
             vel,
@@ -279,11 +282,18 @@ pub fn dust_colors(level: &Level, terrain: u8) -> (u32, u32) {
     // lit-leaning tone: that is the ground colour the puff fades into.
     let mid = |k: usize| (f32::from(shadow[k]) * 0.3 + f32::from(lit[k]) * 0.7) / 255.0;
     let ground = [0, 1, 2].map(mid);
-    // Dry dust is lighter and warmer than the ground it is thrown from, as
-    // the 1998 tan ticks were: pull the ground tone toward a pale ochre.
-    const OCHRE: [f32; 3] = [0.86, 0.74, 0.52];
-    let light = [0, 1, 2].map(|k| ground[k] + (OCHRE[k] - ground[k]) * 0.65);
-    (pack_linear(light), pack_linear(ground))
+    // Dry dust is tan, as the 1998 ticks were (0xCC,0xAA,0x88), with only a
+    // trace of the ground in it so it still sits in the scene. Pulling the
+    // ground tone toward ochre left it khaki and green-dominant on grass.
+    const TAN: [f32; 3] = [0.82, 0.68, 0.53];
+    let light = [0, 1, 2].map(|k| TAN[k] * 0.9 + ground[k] * 0.1);
+    // Alpha: the puff starts translucent and fades out as it settles into
+    // the ground tone (the splat shader blends on it).
+    const PUFF_ALPHA: u32 = 0x98;
+    (
+        (pack_linear(light) & 0x00FF_FFFF) | (PUFF_ALPHA << 24),
+        pack_linear(ground) & 0x00FF_FFFF,
+    )
 }
 
 fn pack_linear(srgb: [f32; 3]) -> u32 {
@@ -376,8 +386,33 @@ mod tests {
         );
         assert!(g(light) > g(ground), "dust is paler than the ground");
         assert!(r(light) > r(ground), "and warmer");
+        assert!(
+            r(light) >= g(light) && g(light) > b(light),
+            "tan, not khaki: {light:08x}"
+        );
         assert_eq!(mix_packed(light, ground, 1.0), ground);
         assert_eq!(mix_packed(light, ground, 0.0), light);
+    }
+
+    #[test]
+    fn the_pool_is_capped() {
+        let mut sys = System::new();
+        for _ in 0..(MAX_PARTICLES / EXPLOSION_COUNT + 8) {
+            sys.emit_explosion(Vec3::new(10.0, 10.0, 80.0));
+        }
+        assert_eq!(sys.particles().len(), MAX_PARTICLES);
+    }
+
+    #[test]
+    fn dust_draws_soft_splats_not_lines() {
+        let mut sys = System::new();
+        sys.emit_dust(Vec3::new(10.0, 10.0, 80.0), 4.0);
+        let n = sys.particles().len();
+        assert!(n > 0);
+        let mut lines = LineBuffer::new();
+        sys.draw(&mut lines);
+        assert_eq!(lines.len(), 0, "no 1 px line stars");
+        assert_eq!(lines.splat_len(), 6 * n);
     }
 
     #[test]

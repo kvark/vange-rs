@@ -102,7 +102,7 @@ pub fn haze_color(
     const LIGHT_FLOOR: f32 = 0.55;
     // The palette animation swings the ramps to nearly twice their resting
     // brightness; the haze is held to the resting reference (about 60,67,47).
-    const MAX_LUMA: f32 = 0.27;
+    const MAX_LUMA: f32 = 0.2455;
     let mut sum = [0.0f32; 3];
     let mut weight = 0.0f32;
     for (i, terr) in terrains.iter().enumerate().skip(1) {
@@ -124,13 +124,11 @@ pub fn haze_color(
     let mean = sum.map(|v| v / weight);
     let luma = 0.299 * mean[0] + 0.587 * mean[1] + 0.114 * mean[2];
     let tone = mean.map(|v| (v + (luma - v) * DESATURATE) * scale);
-    let mut tone = tone.map(|v| {
-        v * (MAX_LUMA / (0.299 * tone[0] + 0.587 * tone[1] + 0.114 * tone[2]).max(1e-4)).min(1.0)
-    });
+    let mut tone = tone;
     // The grass ramps are a saturated green; the reference haze is olive.
     // Halve the green excess over red, give a quarter of it back to red and
-    // trim a little blue,
-    // which takes the pinned sky from 53,81,49 to about the target 60,67,47.
+    // trim a little blue, which takes the pinned sky from 53,81,49 to about
+    // the target 60,67,47.
     const OLIVE_GREEN: f32 = 0.5;
     const OLIVE_RED: f32 = 0.25;
     const OLIVE_BLUE: f32 = 0.07;
@@ -138,7 +136,10 @@ pub fn haze_color(
     tone[1] -= excess * OLIVE_GREEN;
     tone[0] += excess * OLIVE_RED;
     tone[2] -= excess * OLIVE_BLUE;
-    tone = tone.map(|v| v.min(1.0));
+    // The cap comes last, after the hue shift, which lowers luminance by
+    // itself, so nothing the shift does can push the haze past it.
+    let cap = (MAX_LUMA / (0.299 * tone[0] + 0.587 * tone[1] + 0.114 * tone[2]).max(1e-4)).min(1.0);
+    tone = tone.map(|v| (v * cap).min(1.0));
     tone.map(|v| {
         let srgb = v;
         if srgb <= 0.04045 {
