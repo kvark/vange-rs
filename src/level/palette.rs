@@ -153,6 +153,20 @@ impl Animation {
         if !self.enabled || self.is_empty() {
             return 0..0;
         }
+        self.write(level, true)
+    }
+
+    /// Freezes every wave at `turns` of a full turn (0.25 is the crest of the
+    /// swing, 0.75 the trough) and rewrites the palette to match, for
+    /// reproducible captures. The glint is left out. Idempotent, so it can be
+    /// called every frame in place of [`Self::step`].
+    pub fn pin_phase(&mut self, level: &mut Level, turns: f32) -> Range<u32> {
+        let at = (turns.rem_euclid(1.0) * TURN as f32) as i32 & (TURN - 1);
+        self.phase.iter_mut().for_each(|phase| *phase = at);
+        self.write(level, false)
+    }
+
+    fn write(&mut self, level: &mut Level, advance: bool) -> Range<u32> {
         let mut touched = Touched::default();
 
         for (wave, phase) in self.waves.iter().zip(self.phase.iter_mut()) {
@@ -160,7 +174,9 @@ impl Animation {
                 Some(ramp) => ramp.clone(),
                 None => continue,
             };
-            *phase = (*phase + wave.speed) & (TURN - 1);
+            if advance {
+                *phase = (*phase + wave.speed) & (TURN - 1);
+            }
             // The original reads a fixed-point sine table; the difference
             // between that and the real thing is far below one colour step.
             let turns = *phase as f32 / TURN as f32 * std::f32::consts::TAU;
@@ -181,6 +197,7 @@ impl Animation {
         }
 
         if let Some(ref mut glint) = self.glint
+            && advance
             && let Some(ramp) = self.ramps.get(glint.terrain as usize)
         {
             // The original works from the entry after the ramp's first, and
