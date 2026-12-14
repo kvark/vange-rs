@@ -228,7 +228,15 @@ impl Harness {
                 egui_state,
                 depth_target,
             },
-            record_frames: options.record_frames.clone(),
+            record_frames: options.record_frames.clone().filter(|_| {
+                let ok = surface_caps.usages.contains(wgpu::TextureUsages::COPY_SRC);
+                if !ok {
+                    log::warn!(
+                        "--record-frames: the surface cannot be copied (no COPY_SRC); recording disabled"
+                    );
+                }
+                ok
+            }),
             fixed_dt: options.fixed_dt,
             graphics_ctx: GraphicsContext {
                 device,

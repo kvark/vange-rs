@@ -842,6 +842,7 @@ impl Render {
             let mut constants =
                 global::Constants::new(cam, &lit, self.shadow.as_ref().map(|shadow| &shadow.cam))
                     .with_target_srgb(self.object.color_format.is_srgb());
+            constants = constants.with_light_scale(self.light_modulation);
             if let Some((pos, radius, color)) = self.local_light {
                 constants = constants.with_local_light(pos, radius, color);
             }
@@ -921,6 +922,10 @@ impl Render {
                 pass.pop_debug_group();
             }
 
+            // Water goes last, as before: it only tests depth, so a vehicle
+            // behind the lake would otherwise draw over the surface instead
+            // of under it, and mesh terrain (drawn after the vehicles) would
+            // paint its lake bed over the water.
             pass.push_debug_group("water");
             pass.set_bind_group(1, &self.terrain.bind_group, &[]);
             self.water.draw(&mut pass);
