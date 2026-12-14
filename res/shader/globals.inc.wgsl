@@ -108,11 +108,11 @@ fn map_light(pos: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
         }
         var f = 0.0;
         if (c.w > 0.5) {
-            let t = (length(pos.xy - p.xy) - p.w) / max(p.w * 0.2, 4.0);
+            let t = (length(pos.xy - p.xy) - p.w) / max(p.w * 0.12, 3.0);
             // A ring is a line on the ground: it lights ground-facing
             // surfaces near its own height, not the walls rising around
             // it, so a station reads as an outline, not a flood.
-            let dz = (pos.z - p.z) / 60.0;
+            let dz = (pos.z - p.z) / 100.0;
             f = exp(-t * t) * exp(-dz * dz) * clamp(normal.z, 0.0, 1.0);
         } else {
             let to_l = p.xyz - pos;
