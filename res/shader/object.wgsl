@@ -69,6 +69,9 @@ struct Varyings {
     @location(3) @interpolate(flat) color_id: u32,
     // Original per-normal specular power (`n_power`), 0 = diffuse.
     @location(4) power: f32,
+    // Vertex position in the part's own model frame (m3d units, about
+    // +-127), for detail that sticks to the body rather than the world.
+    @location(5) model_pos: vec3<f32>,
 };
 
 @vertex
@@ -96,6 +99,7 @@ fn color_vs(
         world_normal,
         color_id,
         normal.w * 127.0,
+        vec3<f32>(vertex.xyz),
     );
 }
 
@@ -200,6 +204,19 @@ fn color_fs(in: Varyings, @builtin(front_facing) is_front: bool) -> @location(0)
     // Local lights are shadowed like the sun was in the original
     // (`fetch_shadow` scaled `max(sun, local)`).
     color += (bright - dark) * local * shadow_visibility * u_Globals.local_light_color.xyz;
+
+    // Body detail, procedural and in RGB: the 1998 sprites read as worn
+    // painted metal, not one flat ramp. A grime gradient darkens the lower
+    // hull (and the underside the sun never reaches), and a low-frequency
+    // mottle in the model frame breaks up the large panels.
+    if (is_body) {
+        let h = clamp(in.model_pos.z / 96.0 * 0.5 + 0.5, 0.0, 1.0);
+        let grime = mix(0.62, 1.0, smoothstep(0.15, 0.75, h));
+        let m = in.model_pos * 0.09;
+        let mottle = 0.5 + 0.25 * (sin(m.x * 1.7 + sin(m.y * 1.3)) + sin(m.y * 2.1 + m.z * 1.1));
+        let worn = mix(color, vec3<f32>(dot(color, vec3<f32>(0.299, 0.587, 0.114))), 0.25);
+        color = worn * grime * mix(0.86, 1.04, mottle);
+    }
 
     let view = normalize(u_Globals.camera_pos.xyz - in.position);
     if (in.power > 0.5) {
