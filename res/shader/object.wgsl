@@ -216,24 +216,25 @@ fn color_fs(in: Varyings, @builtin(front_facing) is_front: bool) -> @location(0)
     let rim = pow(1.0 - max(0.0, dot(normal, view)), 3.0) * 0.12 * (0.3 + 0.7 * sun);
     color += (bright - dark) * rim;
 
-    // Underwater. The original draws a sprite that lands on water pixels
-    // through `WaterColorTable`, which replaces every colour past the
-    // water range with its grey (`vColor.vabs() >> 3`, src/units/hobj.cpp),
-    // so a submerged mechos reads as a grey shape, not a blue one. Turn
-    // the part below the water level grey here; the water pass is drawn
-    // before the vehicles so its blue surface does not cover them again.
+    // Underwater. The original draws a vehicle pixel below the water level
+    // as `*draw_vbuf = colour & 15` (src/3d/optimize.cpp:1037, :1099): the low
+    // four bits of the palette index are the shade step, and indices 0..15
+    // are the world palette's first (water) entries, so a submerged part
+    // keeps its shading but is painted in the water's colours.
+    // (`WaterColorTable`, hobj.cpp:2515, is only used by the wave sprite in
+    // particle/df.cpp:281, not by vehicles.) The gate is the world height
+    // against the flood level, so it does not depend on the draw order; the
+    // water pass still draws last and blends over this.
     let surface = get_surface(in.position.xy);
     let water_z = flood_z_at(in.position.y);
+    // Shade step 0..15 -> palette entry 0..15, as `colour & 15` does
+    // (sampled outside the branch to keep control flow uniform).
+    var water_color = palette_at(floor(clamp(diffuse, 0.0, 1.0) * 15.0 + 0.5));
+    if (target_srgb) {
+        water_color = linear_to_srgb(water_color);
+    }
     if (surface.low_type == c_WaterTerrain && water_z - in.position.z > 0.0) {
-        var c = color;
-        if (target_srgb) {
-            c = srgb_to_linear(c);
-        }
-        let grey = dot(c, vec3<f32>(0.299, 0.587, 0.114));
-        color = vec3<f32>(grey);
-        if (target_srgb) {
-            color = linear_to_srgb(color);
-        }
+        color = water_color;
     }
     if (target_srgb) {
         color = srgb_to_linear(color);

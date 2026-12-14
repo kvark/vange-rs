@@ -910,11 +910,6 @@ impl Render {
                 self.terrain.draw(&mut pass);
                 pass.pop_debug_group();
             }
-            pass.push_debug_group("water");
-            pass.set_bind_group(1, &self.terrain.bind_group, &[]);
-            self.water.draw(&mut pass);
-            pass.pop_debug_group();
-
             pass.push_debug_group("vehicles");
             pass.set_pipeline(&self.object.pipelines.main);
             pass.set_bind_group(1, &self.object.surface_bind_group, &[]);
@@ -926,6 +921,15 @@ impl Render {
                 self.terrain.draw(&mut pass);
                 pass.pop_debug_group();
             }
+
+            // Water goes last, as before: it only tests depth, so a vehicle
+            // behind the lake would otherwise draw over the surface instead
+            // of under it, and mesh terrain (drawn after the vehicles) would
+            // paint its lake bed over the water.
+            pass.push_debug_group("water");
+            pass.set_bind_group(1, &self.terrain.bind_group, &[]);
+            self.water.draw(&mut pass);
+            pass.pop_debug_group();
 
             if let Some(lines) = lines
                 && !lines.is_empty()
