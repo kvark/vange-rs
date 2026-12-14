@@ -227,12 +227,17 @@ fn color_fs(in: Varyings, @builtin(front_facing) is_front: bool) -> @location(0)
     // water pass still draws last and blends over this.
     let surface = get_surface(in.position.xy);
     let water_z = flood_z_at(in.position.y);
-    // Shade step 0..15 -> palette entry 0..15, as `colour & 15` does
-    // (sampled outside the branch to keep control flow uniform).
-    var water_color = palette_at(floor(clamp(diffuse, 0.0, 1.0) * 15.0 + 0.5));
+    // The shade picks a tone between the water entries 0 and 15, as
+    // `colour & 15` does, but as a continuous RGB blend of the two ends
+    // (in encoded values, like the body ramp) rather than an index lookup.
+    // Sampled outside the branch to keep control flow uniform.
+    var water_dark = palette_at(0.0);
+    var water_bright = palette_at(15.0);
     if (target_srgb) {
-        water_color = linear_to_srgb(water_color);
+        water_dark = linear_to_srgb(water_dark);
+        water_bright = linear_to_srgb(water_bright);
     }
+    let water_color = mix(water_dark, water_bright, clamp(diffuse, 0.0, 1.0));
     if (surface.low_type == c_WaterTerrain && water_z - in.position.z > 0.0) {
         color = water_color;
     }
