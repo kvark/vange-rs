@@ -58,6 +58,9 @@ pub struct Particle {
     pub age: i32,
     pub life: i32,
     pub kind: Kind,
+    /// Colour a puff fades to over its life (packed like `color`): dust
+    /// sinks back into the ground it came from.
+    pub fade_to: u32,
 }
 
 /// The pool the game steps each quant.
@@ -133,7 +136,9 @@ impl System {
     }
 
     /// Dust along a wheel track, using the level to read the terrain and
-    /// the altitude. This is what the road loop calls after physics.
+    /// the altitude. This is what the road loop calls after physics, for
+    /// our own car and for the remote cars' treads (sampled from the pose
+    /// each is drawn at). The dust takes the ground's colour.
     pub fn from_track(&mut self, track: &Track, level: &Level) {
         let (x, y) = track.to;
         let terrain = level.terrain_bits().read(level.meta[level.wrap((x, y))]);
@@ -141,7 +146,15 @@ impl System {
         let dy = (track.to.1 - track.from.1) as f32;
         let speed = (dx * dx + dy * dy).sqrt();
         let z = level.get((x, y)).high() + SURFACE_LIFT;
+        let first = self.particles.len();
         self.from_wheel(Vec3::new(x as f32, y as f32, z), terrain, speed);
+        if self.particles.len() > first {
+            let (light, ground) = dust_colors(level, terrain);
+            for p in &mut self.particles[first..] {
+                p.color = light;
+                p.fade_to = ground;
+            }
+        }
     }
 
     pub fn emit_dust(&mut self, pos: Vec3, speed: f32) {
@@ -202,18 +215,19 @@ impl System {
     pub fn draw(&self, lines: &mut LineBuffer) {
         for p in self.particles.iter() {
             let from = [p.pos.x, p.pos.y, p.pos.z];
-            let to = if p.kind == Kind::Dust {
-                let dir = Vec3::new(p.vel.x, p.vel.y, 0.0);
-                let step = if dir.length_squared() > 1e-6 {
-                    dir.normalize() * DUST_TICK
-                } else {
-                    Vec3::X * DUST_TICK
-                };
-                [from[0] + step.x, from[1] + step.y, from[2]]
+            let t = p.age as f32 / p.life.max(1) as f32;
+            let color = mix_packed(p.color, p.fade_to, t);
+            if p.kind == Kind::Dust {
+                // A puff: a small star that spreads as it settles.
+                let r = DUST_TICK * (0.6 + 1.2 * t);
+                for d in [Vec3::X, Vec3::Y, Vec3::new(0.7, 0.7, 0.0), Vec3::new(0.7, -0.7, 0.0)] {
+                    let a = p.pos - d * r * 0.5;
+                    let b = p.pos + d * r * 0.5 + Vec3::Z * r * 0.3;
+                    lines.add([a.x, a.y, a.z], [b.x, b.y, b.z], color);
+                }
             } else {
-                [from[0], from[1], from[2] + SMOKE_TICK]
-            };
-            lines.add(from, to, p.color);
+                lines.add(from, [from[0], from[1], from[2] + SMOKE_TICK], color);
+            }
         }
     }
 
@@ -225,6 +239,7 @@ impl System {
             age: 0,
             life,
             kind,
+            fade_to: color,
         });
     }
 
@@ -242,6 +257,48 @@ impl System {
     fn signed(&mut self, scale: f32) -> f32 {
         (self.unit() * 2.0 - 1.0) * scale
     }
+}
+
+/// Dust colours for a terrain type, packed `0xAABBGGRR` in linear RGB (the
+/// line pass draws to an sRGB target): a light puff and the ground tone it
+/// fades into. Both come from the terrain's fitted ramp
+/// (`render::terrain::material::fit_ramp`) of the current palette, so the
+/// dust follows the colour cycle with no palette index at draw time.
+pub fn dust_colors(level: &Level, terrain: u8) -> (u32, u32) {
+    let Some(config) = level.terrains.get(terrain as usize) else {
+        return (DUST_COLOR, DUST_COLOR);
+    };
+    let (shadow, lit) =
+        crate::render::terrain::material::fit_ramp(&level.palette, config.colors.clone());
+    let mid = |k: usize| (f32::from(shadow[k]) * 0.3 + f32::from(lit[k]) * 0.7) / 255.0;
+    // Dust is paler than the ground it is made of.
+    let light = [0, 1, 2].map(|k| mid(k) + (1.0 - mid(k)) * 0.35);
+    let ground = [0, 1, 2].map(mid);
+    (pack_linear(light), pack_linear(ground))
+}
+
+fn pack_linear(srgb: [f32; 3]) -> u32 {
+    let lin = srgb.map(|c| {
+        let c = c.clamp(0.0, 1.0);
+        let l = if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        };
+        (l * 255.0).round() as u32
+    });
+    0xFF00_0000 | (lin[2] << 16) | (lin[1] << 8) | lin[0]
+}
+
+fn mix_packed(a: u32, b: u32, t: f32) -> u32 {
+    let t = t.clamp(0.0, 1.0);
+    let mut out = 0u32;
+    for shift in [0, 8, 16, 24] {
+        let ca = ((a >> shift) & 0xFF) as f32;
+        let cb = ((b >> shift) & 0xFF) as f32;
+        out |= ((ca + (cb - ca) * t).round() as u32) << shift;
+    }
+    out
 }
 
 /// Rebuild the debug ticks for the current particle and insect state.
@@ -291,6 +348,23 @@ mod tests {
             sys.particles().iter().any(|p| p.kind == Kind::Dust),
             "no dust from a rolling wheel"
         );
+    }
+
+    #[test]
+    fn dust_takes_the_ground_colour_and_fades_into_it() {
+        let mut level = test_level();
+        let ramp = level.terrains[MAIN_TERRAIN as usize].colors.clone();
+        for i in ramp.start..=ramp.end {
+            level.palette[i as usize] = [60, 140, 30, 255];
+        }
+        let (light, ground) = dust_colors(&level, MAIN_TERRAIN);
+        let g = |c: u32| (c >> 8) & 0xFF;
+        let r = |c: u32| c & 0xFF;
+        let b = |c: u32| (c >> 16) & 0xFF;
+        assert!(g(ground) > r(ground) && g(ground) > b(ground), "{ground:08x}");
+        assert!(g(light) > g(ground), "dust is paler than the ground");
+        assert_eq!(mix_packed(light, ground, 1.0), ground);
+        assert_eq!(mix_packed(light, ground, 0.0), light);
     }
 
     #[test]
