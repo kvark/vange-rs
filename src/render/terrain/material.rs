@@ -88,7 +88,13 @@ pub fn haze_color(
     coverage: &[f32],
     light_scale: f32,
 ) -> [f32; 3] {
-    const LIT_BIAS: f32 = 0.65;
+    const LIT_BIAS: f32 = 0.75;
+    // How far the tone moves toward its own luminance: the ramps' lit ends
+    // are saturated, and distance washes colour out.
+    const DESATURATE: f32 = 0.45;
+    // The cycle light dims the haze, but never below this share of it, so a
+    // night phase stays a dark olive instead of black.
+    const LIGHT_FLOOR: f32 = 0.55;
     let mut sum = [0.0f32; 3];
     let mut weight = 0.0f32;
     for (i, terr) in terrains.iter().enumerate().skip(1) {
@@ -106,9 +112,11 @@ pub fn haze_color(
     if weight <= 0.0 {
         return [0.1, 0.2, 0.3];
     }
-    let scale = light_scale.clamp(0.0, 1.0);
-    sum.map(|v| {
-        let srgb = v / weight * scale;
+    let scale = LIGHT_FLOOR + (1.0 - LIGHT_FLOOR) * light_scale.clamp(0.0, 1.0);
+    let mean = sum.map(|v| v / weight);
+    let luma = 0.299 * mean[0] + 0.587 * mean[1] + 0.114 * mean[2];
+    mean.map(|v| {
+        let srgb = (v + (luma - v) * DESATURATE) * scale;
         if srgb <= 0.04045 {
             srgb / 12.92
         } else {
@@ -247,9 +255,11 @@ mod tests {
         ];
         // Mostly water by coverage; the haze still comes from the land.
         let haze = haze_color(&palette, &terrains, &[0.9, 0.1], 1.0);
-        assert!(haze[1] > haze[2] * 2.0, "{haze:?}");
-        // Dimmed by the cycle light.
+        assert!(haze[1] > haze[2] * 1.5, "{haze:?}");
+        // Dimmed by the cycle light, but not to black.
         let dim = haze_color(&palette, &terrains, &[0.9, 0.1], 0.5);
-        assert!(dim[1] < haze[1] * 0.5, "{dim:?}");
+        assert!(dim[1] < haze[1] && dim[1] > haze[1] * 0.5, "{dim:?}");
+        let night = haze_color(&palette, &terrains, &[0.9, 0.1], 0.0);
+        assert!(night[1] > haze[1] * 0.2, "{night:?}");
     }
 }
