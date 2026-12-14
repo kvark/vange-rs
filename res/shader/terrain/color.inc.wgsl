@@ -96,6 +96,9 @@ fn surface_normal(ty: u32, slope: vec2<f32>) -> vec3<f32> {
     return n / max(length(n), 1e-5);
 }
 
+// Least albedo the map lights scale (see `shade_rgb`).
+const c_MapLightFloor: f32 = 0.9;
+
 // Linear light the night pool adds per unit of boost at its centre.
 const c_PoolWarmth: f32 = 0.18;
 
@@ -116,6 +119,9 @@ fn shade_rgb(ty: u32, pos: vec3<f32>, slope: vec2<f32>, shadow_visibility: f32) 
     // Night pool: warm light added as is, not through the albedo, so grass
     // under it reads lamp-lit rather than vivid green. 0 by day.
     color += local * u_Globals.local_light_color.w * c_PoolWarmth * u_Globals.local_light_color.xyz;
+    // The albedo has a floor here, so a ring still reads on pale stone and
+    // sand, whose albedo-scaled lift would be invisible.
+    color += max(albedo, vec3<f32>(c_MapLightFloor)) * map_light(pos, n);
     return vec4<f32>(color, 1.0);
 }
 

@@ -19,6 +19,23 @@ pub struct Constants {
     fog_color: [f32; 4],
     /// X = distance where the haze starts, Y = where it is full.
     fog_params: [f32; 4],
+    /// [`MAP_LIGHTS`] pairs: `[x, y, z, radius]`, `[r, g, b, ring]`. A zero
+    /// radius is an empty slot; `ring` > 0.5 lights a torus on the ground.
+    map_lights: [[f32; 4]; 2 * MAP_LIGHTS],
+}
+
+/// Fixed number of map light slots in the globals uniform.
+pub const MAP_LIGHTS: usize = 6;
+
+/// One of the original's dynamic map lights (`LightPoint`), as pure RGB.
+#[derive(Clone, Copy, Debug)]
+pub struct MapLight {
+    pub pos: glam::Vec3,
+    pub radius: f32,
+    /// Linear RGB times intensity.
+    pub color: [f32; 3],
+    /// A torus (`LIGHT_TYPE::TOR`) rather than a disk.
+    pub ring: bool,
 }
 unsafe impl Pod for Constants {}
 unsafe impl Zeroable for Constants {}
@@ -44,6 +61,7 @@ impl Constants {
             focus_pos: [0.0; 4],
             fog_color: [0.0; 4],
             fog_params: [1.0e7, 1.0e7, 0.0, 0.0],
+            map_lights: [[0.0; 4]; 2 * MAP_LIGHTS],
         }
     }
 
@@ -62,6 +80,15 @@ impl Constants {
     /// use it to decide whether to encode their output.
     pub fn with_target_srgb(mut self, srgb: bool) -> Self {
         self.pad = if srgb { 1.0 } else { 0.0 };
+        self
+    }
+
+    pub fn with_map_lights(mut self, lights: &[MapLight]) -> Self {
+        for (i, l) in lights.iter().take(MAP_LIGHTS).enumerate() {
+            self.map_lights[2 * i] = [l.pos.x, l.pos.y, l.pos.z, l.radius];
+            let ring = if l.ring { 1.0 } else { 0.0 };
+            self.map_lights[2 * i + 1] = [l.color[0], l.color[1], l.color[2], ring];
+        }
         self
     }
 
