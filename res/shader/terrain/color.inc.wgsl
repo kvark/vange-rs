@@ -132,31 +132,45 @@ fn evaluate_color(ty: u32, pos: vec3<f32>, shadow_visibility: f32) -> vec4<f32> 
 //
 // On a vertical wall every fragment down the face shares one map column, so
 // the height-field gradient (and with it the shade) is constant along the
-// wall's height: the face reads as one flat vertical streak. From high
+// wall's height: the face reads as one flat vertical streak, and from high
 // cameras the painted columns project those streaks radially as spikes.
 //
-// Fix, shared by the height-field methods (paint, ray, slice, scatter,
-// voxel): a fragment below the top of its column is on a side face. Its
-// outward normal is horizontal and points away from the higher ground, so
-// take it from the height gradient across the edge. Walls facing the sun
-// light up and walls facing away fall into shade, so cliffs read as shaded
-// relief. The shade also falls off with depth below the wall's lip.
+// A side face is shaded from its own horizontal outward normal instead, so
+// walls facing the sun light up and walls facing away fall into shade, and
+// the shade falls off with depth below the wall's lip.
 
+// Debug: paint every fragment the side-face test catches magenta.
+const c_DebugWalls: bool = false;
+
+/// `out_dir` is the horizontal outward normal of the wall, `depth` the
+/// distance below the lip of its column.
+fn evaluate_color_wall(ty: u32, pos: vec3<f32>, shadow_visibility: f32, out_dir: vec2<f32>, depth: f32) -> vec4<f32> {
+    if (c_DebugWalls) {
+        return vec4<f32>(1.0, 0.0, 1.0, 1.0);
+    }
+    // A near-vertical face has a very large slope magnitude.
+    let wall_slope = -out_dir * 400.0;
+    var color = shade_rgb(ty, pos, wall_slope, shadow_visibility);
+    // The foot of a wall sits in its own shade; the lip stays bright. A
+    // faint stratification (a few altitude units per band) breaks the face
+    // into terraces so it reads as relief, not one flat column.
+    let below = clamp(depth / 48.0, 0.0, 1.0);
+    let strata = 0.93 + 0.07 * sin(pos.z * 1.9);
+    color = vec4<f32>(color.xyz * mix(1.0, 0.4, below) * strata, color.w);
+    return color;
+}
+
+/// Height-field methods (ray, slice, scatter, voxel): a point well below
+/// the top of its column is on a side face, facing away from the higher
+/// ground.
 fn evaluate_color_faced(ty: u32, pos: vec3<f32>, shadow_visibility: f32) -> vec4<f32> {
     let gradient = get_surface_gradient(pos);
-    let slope = palette_slope(ty, gradient);
     let suf = get_surface(pos.xy);
     let top = select(suf.low_alt, suf.high_alt, pos.z >= suf.mid_alt);
     let depth = top - pos.z;
     let g_len = length(gradient);
     if (depth <= 1.0 || g_len < 1.0) {
-        return shade_rgb(ty, pos, slope, shadow_visibility);
+        return shade_rgb(ty, pos, palette_slope(ty, gradient), shadow_visibility);
     }
-    // Horizontal outward normal, expressed as the slope the lighting expects:
-    // a near-vertical face has a very large slope magnitude.
-    let dir = gradient / g_len;
-    let wall_slope = dir * 400.0;
-    let below = clamp(depth / max(u_Surface.texture_scale.z * 0.3, 1.0), 0.0, 1.0);
-    let foot = 1.0 - 0.4 * below;
-    return shade_rgb(ty, pos, wall_slope, shadow_visibility * foot);
+    return evaluate_color_wall(ty, pos, shadow_visibility, -gradient / g_len, depth);
 }

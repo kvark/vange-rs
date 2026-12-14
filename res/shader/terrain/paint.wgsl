@@ -14,6 +14,8 @@ struct Varyings {
     @location(0) world_pos: vec3<f32>,
     @location(1) @interpolate(flat) ty: u32,
     @location(2) plane_pos: vec3<f32>,
+    // Top altitude of this column's box.
+    @location(3) @interpolate(flat) col_top: f32,
 };
 
 @vertex
@@ -41,6 +43,7 @@ fn vertex(
         pos,
         ty,
         plane_pos,
+        select(suf.low_alt, suf.high_alt, is_high),
     );
 }
 
@@ -49,6 +52,22 @@ fn vertex(
 @fragment
 fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     let visibility = fetch_shadow_visibility(in.plane_pos);
-    let terrain_color = evaluate_color_faced(in.ty, in.world_pos, visibility);
+    // Box faces: the top is flat at `col_top`; the camera-facing sides lie
+    // on the cell border (offset 0 or 1 from the cell) and drop below it.
+    let depth = in.col_top - in.world_pos.z;
+    let off = in.world_pos.xy - floor(in.plane_pos.xy);
+    let on_x = off.x < 0.01 || off.x > 0.99;
+    let on_y = off.y < 0.01 || off.y > 0.99;
+    var terrain_color: vec4<f32>;
+    if (depth > 0.5 && (on_x || on_y)) {
+        // Prefer the face the fragment sits on; at an edge the x face wins.
+        let out_dir = select(
+            vec2<f32>(0.0, select(-1.0, 1.0, off.y > 0.5)),
+            vec2<f32>(select(-1.0, 1.0, off.x > 0.5), 0.0),
+            on_x);
+        terrain_color = evaluate_color_wall(in.ty, in.world_pos, visibility, out_dir, depth);
+    } else {
+        terrain_color = evaluate_color(in.ty, in.world_pos, visibility);
+    }
     return apply_fog(terrain_color, in.plane_pos.xy);
 }
