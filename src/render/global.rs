@@ -28,6 +28,7 @@ impl Constants {
         let mx_vp = cam.get_view_proj();
         Constants {
             camera_pos: cam.loc.extend(1.0).into(),
+            // `camera_pos.w` carries the cycle light scale, see `with_light_scale`.
             m_vp: mx_vp.to_cols_array_2d(),
             m_inv_vp: mx_vp.inverse().to_cols_array_2d(),
             m_light_vp,
@@ -38,6 +39,16 @@ impl Constants {
             local_light_color: [0.0; 4],
             focus_pos: [0.0; 4],
         }
+    }
+
+    /// Record the world's cycle light scale (`WorldLightParam / 256` of the
+    /// original) in the otherwise unused `camera_pos.w`. The light colour
+    /// itself already includes this scale; object shading needs the scale
+    /// on its own, because the original scaled the light *intensity* that
+    /// picks the shade (`ModulatedNORMAL`, src/road.cpp), not the final RGB.
+    pub fn with_light_scale(mut self, scale: f32) -> Self {
+        self.camera_pos[3] = scale;
+        self
     }
 
     /// Record whether the colour target is sRGB (`srgb` = true), in the
