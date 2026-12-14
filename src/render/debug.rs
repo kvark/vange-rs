@@ -61,9 +61,25 @@ impl Locals {
     }
 }
 
+/// One corner of a camera-facing soft splat (two triangles per splat).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+struct SplatVertex {
+    /// Splat centre in world space; `w` is the world radius.
+    center: [f32; 4],
+    /// Corner in -1..1, scaled by the radius along the camera axes.
+    corner: [f32; 2],
+    /// Packed linear RGBA; alpha is the peak opacity at the centre.
+    color: u32,
+    _pad: u32,
+}
+unsafe impl Pod for SplatVertex {}
+unsafe impl Zeroable for SplatVertex {}
+
 pub struct LineBuffer {
     vertices: Vec<Position>,
     colors: Vec<Color>,
+    splats: Vec<SplatVertex>,
 }
 
 impl LineBuffer {
@@ -71,16 +87,41 @@ impl LineBuffer {
         LineBuffer {
             vertices: Vec::new(),
             colors: Vec::new(),
+            splats: Vec::new(),
         }
     }
 
     pub fn clear(&mut self) {
         self.vertices.clear();
         self.colors.clear();
+        self.splats.clear();
     }
 
     pub fn is_empty(&self) -> bool {
-        self.vertices.is_empty()
+        self.vertices.is_empty() && self.splats.is_empty()
+    }
+
+    /// Vertices queued for soft splats (6 per splat).
+    pub fn splat_len(&self) -> usize {
+        self.splats.len()
+    }
+
+    /// A soft round splat facing the camera, alpha-blended with a radial
+    /// falloff. `color` is packed linear RGBA, alpha at the centre.
+    pub fn add_splat(&mut self, center: [f32; 3], radius: f32, color: u32) {
+        let v = |corner: [f32; 2]| SplatVertex {
+            center: [center[0], center[1], center[2], radius],
+            corner,
+            color,
+            _pad: 0,
+        };
+        let (a, b, c, d) = (
+            v([-1.0, -1.0]),
+            v([1.0, -1.0]),
+            v([1.0, 1.0]),
+            v([-1.0, 1.0]),
+        );
+        self.splats.extend_from_slice(&[a, b, c, a, c, d]);
     }
 
     pub fn len(&self) -> usize {
@@ -111,6 +152,8 @@ pub struct Context {
     /// three-group shape layout would demand a dummy group 2 on every draw.
     line_pipeline_layout: wgpu::PipelineLayout,
     pipelines_line: HashMap<Selector, wgpu::RenderPipeline>,
+    pipeline_splat: Option<wgpu::RenderPipeline>,
+    splat_buf: Option<wgpu::Buffer>,
     pipeline_face: Option<wgpu::RenderPipeline>,
     pipeline_edge: Option<wgpu::RenderPipeline>,
     line_color_buf: wgpu::Buffer,
@@ -224,6 +267,8 @@ impl Context {
             pipeline_layout,
             line_pipeline_layout,
             pipelines_line: HashMap::new(),
+            pipeline_splat: None,
+            splat_buf: None,
             pipeline_face: None,
             pipeline_edge: None,
             line_color_buf,
@@ -241,6 +286,12 @@ impl Context {
     pub fn reload(&mut self, device: &wgpu::Device) {
         self.pipelines_line.clear();
         let shader = super::load_shader("debug", &[], device).unwrap();
+        self.pipeline_splat = Some(create_splat_pipeline(
+            device,
+            &self.line_pipeline_layout,
+            &shader,
+            self.color_format,
+        ));
         for &visibility in &[Visibility::Front, Visibility::Behind] {
             for &color_rate in &[wgpu::VertexStepMode::Vertex, wgpu::VertexStepMode::Instance] {
                 let pipeline = create_line_pipeline(
@@ -350,6 +401,11 @@ impl Context {
         if linebuf.is_empty() {
             return;
         }
+        self.upload_splats(device, queue, linebuf);
+        if linebuf.vertices.is_empty() {
+            self.draw_splats(pass, linebuf.splats.len());
+            return;
+        }
         let n = linebuf.vertices.len();
         let v_bytes = bytemuck::cast_slice(&linebuf.vertices);
         let c_bytes = bytemuck::cast_slice(&linebuf.colors);
@@ -387,6 +443,40 @@ impl Context {
             n,
             particle_line_visibilities(),
         );
+        self.draw_splats(pass, linebuf.splats.len());
+    }
+
+    fn upload_splats(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, linebuf: &LineBuffer) {
+        if linebuf.splats.is_empty() {
+            return;
+        }
+        let bytes = bytemuck::cast_slice(&linebuf.splats);
+        let need = bytes.len() as u64;
+        let have = self.splat_buf.as_ref().map(|b| b.size()).unwrap_or(0);
+        if have < need {
+            self.splat_buf = Some(device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("debug-splats"),
+                size: super::grow_buffer_bytes(have, need),
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        queue.write_buffer(self.splat_buf.as_ref().unwrap(), 0, bytes);
+    }
+
+    /// The soft splats, after the ticks: alpha blended, depth tested, no
+    /// depth write, so overlapping puffs build up without hiding each other.
+    fn draw_splats<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, num_vert: usize) {
+        if num_vert == 0 {
+            return;
+        }
+        if let (Some(pipeline), Some(buf)) = (self.pipeline_splat.as_ref(), self.splat_buf.as_ref())
+        {
+            pass.set_bind_group(1, &self.bind_group_line, &[]);
+            pass.set_pipeline(pipeline);
+            pass.set_vertex_buffer(0, buf.slice(..));
+            pass.draw(0..num_vert as u32, 0..1);
+        }
     }
 }
 
@@ -422,6 +512,49 @@ pub(crate) fn line_depth_stencil(front: bool) -> wgpu::DepthStencilState {
         stencil: Default::default(),
         bias: wgpu::DepthBiasState::default(),
     }
+}
+
+fn create_splat_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    color_format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("debug-splat"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("splat_vs"),
+            compilation_options: Default::default(),
+            buffers: &[wgpu::VertexBufferLayout {
+                array_stride: mem::size_of::<SplatVertex>() as wgpu::BufferAddress,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x2, 2 => Unorm8x4],
+            }],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("splat_fs"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: color_format,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::all(),
+            })],
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            stencil: Default::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 fn create_line_pipeline(
