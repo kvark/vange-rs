@@ -57,7 +57,7 @@ fn debug_map_fx() -> Vec<(bool, f32, f32, f32)> {
 /// How long an explosion's flash light lasts, in seconds.
 const FLASH_LIFE: f32 = 1.2;
 /// Energy of an escave pad's locator ring (the original's is 12).
-const PAD_ENERGY: f32 = 6.0;
+const PAD_ENERGY: f32 = 3.0;
 
 /// Parse `VANGE_DEBUG_LOCAL_LIGHT=x,y,z,radius,r,g,b` for look-dev shots.
 fn debug_local_light() -> Option<(Vec3, f32, [f32; 3])> {
@@ -2751,7 +2751,7 @@ impl Game {
             let (x, y) = e.coordinates;
             let at = Vec3::new(x as f32, y as f32, self.level.get_low_fast((x, y)));
             // Dimmer than the original's 12: with the albedo floor a pad
-            // ring at 12 read as a grey-white band, not a locator.
+            // ring at 12 read as a grey-white band, not a locator; 6 still did.
             put(at, 63.0, PAD_ENERGY, [1.0; 3], true);
         }
         for &(at, age) in self.flashes.iter() {
