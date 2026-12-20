@@ -28,8 +28,36 @@ fn body_mark(color: BodyColor) -> egui::Color32 {
     }
 }
 
+/// Debug only: `VANGE_DEBUG_MAP_FX=flash:x,y[,period]|pool:x,y[;...]`.
+/// `flash:x,y` sets off an explosion's flash light there every `period`
+/// seconds (default 3), and `pool:x,y` stands in for a remote car there, so
+/// its night pool can be captured without a second client.
+fn debug_map_fx() -> Vec<(bool, f32, f32, f32)> {
+    static FX: std::sync::OnceLock<Vec<(bool, f32, f32, f32)>> = std::sync::OnceLock::new();
+    FX.get_or_init(|| {
+        let Ok(raw) = std::env::var("VANGE_DEBUG_MAP_FX") else {
+            return Vec::new();
+        };
+        raw.split(';')
+            .filter_map(|item| {
+                let (kind, rest) = item.trim().split_once(':')?;
+                let mut n = rest.split(',').map(|v| v.trim().parse::<f32>().ok());
+                let (x, y) = (n.next()??, n.next()??);
+                match kind {
+                    "flash" => Some((true, x, y, n.next().flatten().unwrap_or(3.0).max(0.1))),
+                    "pool" => Some((false, x, y, 0.0)),
+                    _ => None,
+                }
+            })
+            .collect()
+    })
+    .clone()
+}
+
 /// How long an explosion's flash light lasts, in seconds.
 const FLASH_LIFE: f32 = 1.2;
+/// Energy of an escave pad's locator ring (the original's is 12).
+const PAD_ENERGY: f32 = 6.0;
 
 /// Parse `VANGE_DEBUG_LOCAL_LIGHT=x,y,z,radius,r,g,b` for look-dev shots.
 fn debug_local_light() -> Option<(Vec3, f32, [f32; 3])> {
@@ -2722,7 +2750,9 @@ impl Game {
         {
             let (x, y) = e.coordinates;
             let at = Vec3::new(x as f32, y as f32, self.level.get_low_fast((x, y)));
-            put(at, 63.0, 12.0, [1.0; 3], true);
+            // Dimmer than the original's 12: with the albedo floor a pad
+            // ring at 12 read as a grey-white band, not a locator.
+            put(at, 63.0, PAD_ENERGY, [1.0; 3], true);
         }
         for &(at, age) in self.flashes.iter() {
             // Ramps up over `LIGHT_FIRST_TIME`, then drains.
@@ -2731,8 +2761,20 @@ impl Game {
             // that raises the shade, no colour of its own.
             put(at + Vec3::Z * 30.0, 90.0, energy, [1.0; 3], false);
         }
-        for r in self.remote_agents.values().filter(|r| !r.net.in_escave) {
-            let at = r.net.render_transform.disp + Vec3::Z * 25.0;
+        let pools = self
+            .remote_agents
+            .values()
+            .filter(|r| !r.net.in_escave)
+            .map(|r| r.net.render_transform.disp)
+            .chain(debug_map_fx().into_iter().filter(|fx| !fx.0).map(|fx| {
+                Vec3::new(
+                    fx.1,
+                    fx.2,
+                    self.level.get_low_fast((fx.1 as i32, fx.2 as i32)),
+                )
+            }));
+        for disp in pools {
+            let at = disp + Vec3::Z * 25.0;
             put(at, 260.0, 63.0 * dark, [1.0, 0.85, 0.55], false);
         }
         lights.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -4226,6 +4268,14 @@ impl Application for Game {
 
         self.step_cycle(delta);
         self.map_light_clock += delta;
+        for fx in debug_map_fx().iter().filter(|fx| fx.0) {
+            let before = (self.map_light_clock - delta) / fx.3;
+            // Also once on the first step, from a standing start.
+            if before <= 0.0 || (self.map_light_clock / fx.3).floor() > before.floor() {
+                let z = self.level.get_low_fast((fx.1 as i32, fx.2 as i32));
+                self.flashes.push((Vec3::new(fx.1, fx.2, z), 0.0));
+            }
+        }
         for f in self.flashes.iter_mut() {
             f.1 += delta;
         }
